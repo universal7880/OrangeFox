@@ -27,9 +27,9 @@ LOCAL_POST_INSTALL_CMD += $(hide) if [ -e "$(TARGET_RECOVERY_ROOT_OUT)/system/bi
 # orangefox.mk. It is launched on demand via the fox FIFO (fox terminal /
 # fox web), never as an init service, so no ttyd.rc is installed here.
 
-ifneq ($(wildcard external/zip/Android.mk),)
+ifneq ($(wildcard external/zip/Android.bp),)
 ifneq ($(TW_EXCLUDE_ZIP), true)
-	RECOVERY_BINARY_SOURCE_FILES += $(TARGET_OUT_OPTIONAL_EXECUTABLES)/zip
+	RECOVERY_BINARY_SOURCE_FILES += $(TARGET_OUT_EXECUTABLES)/zip
 endif
 endif
 ifneq ($(wildcard external/unzip/Android.mk),)

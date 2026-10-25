@@ -680,7 +680,7 @@ TWRP_REQUIRED_MODULES += \
     plat_keystore2_key_contexts
 endif
 
-ifneq ($(wildcard external/zip/Android.mk),)
+ifneq ($(wildcard external/zip/Android.bp),)
 ifneq ($(TW_EXCLUDE_ZIP), true)
     TWRP_REQUIRED_MODULES += zip
 endif
