@@ -888,6 +888,12 @@ ifneq ($(FOX_DELETE_INITD_ADDON),0)
     LOCAL_CFLAGS += -DFOX_DELETE_INITD_ADDON
 endif
 
+# exclude curl if wlan isn't enabled
+ifneq ($(OF_ENABLE_WLAN),1)
+    OF_EXCLUDE_CURL := 1
+    LOCAL_CFLAGS += -DOF_EXCLUDE_CURL
+endif
+
 # enable WLAN
 ifeq ($(OF_ENABLE_WLAN),1)
     ifeq ($(wildcard external/wpa_supplicant_8/Android.bp),)
@@ -904,6 +910,11 @@ ifeq ($(OF_ENABLE_WLAN),1)
         $(warning ttyd sources not found! You need to clone the sources.)
         $(warning Please run: "git clone --depth=1 https://github.com/OrangeFox16/android_external_ttyd -b fox_16.0 external/ttyd")
         $(error ttyd sources not present; exiting.)
+    endif
+
+    # curl
+    ifeq ($(OF_EXCLUDE_CURL),1)
+	LOCAL_CFLAGS += -DOF_EXCLUDE_CURL
     endif
 
     TW_ENABLE_NETWORK := true

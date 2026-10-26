@@ -44,6 +44,12 @@ ifneq ($(TW_EXCLUDE_BZIP2), true)
 endif
 endif
 
+ifneq ($(wildcard external/curl/Android.bp),)
+ifneq ($(OF_EXCLUDE_CURL),1)
+	RECOVERY_BINARY_SOURCE_FILES += $(TARGET_OUT_EXECUTABLES)/curl
+endif
+endif
+
 ifneq ($(wildcard external/one-true-awk/Android.bp),)
 	RECOVERY_BINARY_SOURCE_FILES += $(TARGET_OUT_EXECUTABLES)/awk
 endif

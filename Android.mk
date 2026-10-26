@@ -378,6 +378,11 @@ endif
 ifeq ($(OF_ENABLE_WLAN),1)
     TWRP_REQUIRED_MODULES += \
         ttyd
+    ifneq ($(wildcard external/curl/Android.bp),)
+	ifneq ($(OF_EXCLUDE_CURL),1)
+	    TWRP_REQUIRED_MODULES += curl
+	endif
+    endif
 endif
 ifneq ($(TW_ADDITIONAL_APEX_FILES),)
     LOCAL_CFLAGS += -DTW_ADDITIONAL_APEX_FILES=$(TW_ADDITIONAL_APEX_FILES)
