@@ -445,7 +445,7 @@ endif
 ifeq ($(FOX_BUILD_BASH),1)
   ifeq ($(wildcard external/bash/Android.bp),)
         $(warning Bash sources not found! You need to clone the sources.)
-        $(warning Please run: "git clone --depth=1 https://github.com/LineageOS/android_external_bash -b lineage-21.0 external/bash")
+        $(warning Please run: "git clone --depth=1 https://github.com/LineageOS/android_external_bash -b lineage-22.2 external/bash")
         $(error Bash sources not present; exiting)
   endif
   RECOVERY_BINARY_SOURCE_FILES += $(TARGET_OUT_OPTIONAL_EXECUTABLES)/bash
