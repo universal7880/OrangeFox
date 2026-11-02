@@ -335,10 +335,6 @@ ifeq ($(OF_ENABLE_LAB),1)
     LOCAL_CFLAGS += -DOF_ENABLE_LAB='"1"'
 endif
 
-ifeq ($(OF_USE_NANO_EDITOR), 1)
-    LOCAL_CFLAGS += -DOF_USE_NANO_EDITOR='"1"'
-endif
-
 ifeq ($(OF_NO_MIUI_OTA_VENDOR_BACKUP),1)
     LOCAL_CFLAGS += -DOF_NO_MIUI_OTA_VENDOR_BACKUP='"1"'
 endif
@@ -424,23 +420,23 @@ ifeq ($(OF_USE_SAMSUNG_HAPTICS),1)
 endif
 
 # nano
+ifeq ($(FOX_USE_NANO_EDITOR),1)
+    $(error FOX_USE_NANO_EDITOR is obsolete. Nano is built from sources by default; remove this flag or use FOX_EXCLUDE_NANO_EDITOR=1 to exclude nano)
+endif
+
 ifeq ($(FOX_EXCLUDE_NANO_EDITOR),1)
     TW_EXCLUDE_NANO := true
 endif
 
-ifeq ($(OF_USE_NANO_EDITOR),1)
-    TW_EXCLUDE_NANO := true
-endif
-
-ifneq ($(TW_EXCLUDE_NANO), true)
+ifneq ($(TW_EXCLUDE_NANO),true)
     ifeq ($(wildcard external/nano/Android.bp),)
         $(warning Nano sources not found! You need to clone the sources.)
-        $(warning Please run: "git clone --depth=1 https://github.com/LineageOS/android_external_nano -b lineage-21.0 external/nano")
+        $(warning Please run: "git clone --depth=1 https://github.com/LineageOS/android_external_nano -b lineage-22.2 external/nano")
         $(error Nano sources not present; exiting)
     endif
     ifeq ($(wildcard external/libncurses/Android.bp),)
         $(warning Libncurses not found! You need to clone the sources.)
-        $(warning Please run: "git clone --depth=1 https://github.com/LineageOS/android_external_libncurses -b lineage-21.0 external/libncurses")
+        $(warning Please run: "git clone --depth=1 https://github.com/LineageOS/android_external_libncurses -b lineage-22.2 external/libncurses")
         $(error Libncurses sources not present; exiting)
     endif
 endif
