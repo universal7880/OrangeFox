@@ -61,6 +61,7 @@ public:
 	static void Vibrate(const string& varName);
 	static void SetBackupFolder();
 	static void SetDefaultValues();
+	static void SetBrightnessDefaults(bool retry_later = false); // Locate the backlight file; retry_later defers the "not found" verdict
 	static void Leds(bool enable);	
 	static void Output_Version(void); // Outputs the version to a file in the TWRP folder
 	static void ReadSettingsFile(void);

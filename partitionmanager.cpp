@@ -527,6 +527,12 @@ clear:
 	if (recovery_mode)
 		Process_Keymaster_Version(ven, false);
 	if (ven) ven->UnMount(Display_Error);
+#ifdef OF_LOAD_ROM_MODULES
+	// Services that start on this property must not see the ROM's /vendor:
+	// they would load its libraries and keep it mounted.
+	if (!android::base::GetBoolProperty(TW_MODULES_MOUNTED_PROP, false))
+		android::base::SetProperty(TW_MODULES_MOUNTED_PROP, "true");
+#endif
 	return true;
 }
 

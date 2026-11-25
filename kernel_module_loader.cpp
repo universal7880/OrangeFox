@@ -5,6 +5,16 @@
 #include <cutils/properties.h>
 #include <dirent.h>
 
+#ifdef OF_LOAD_ROM_MODULES
+#include <algorithm>
+#include <unistd.h>
+#include <unordered_set>
+#include <android-base/properties.h>
+#include <android-base/unique_fd.h>
+#include <lz4.h>
+#include <zlib.h>
+#endif
+
 #ifdef TW_INCLUDE_CRYPTO
 #include <android-base/file.h>
 #include <android-base/strings.h>
@@ -233,6 +243,208 @@ bool KernelModuleLoader::Load_Post_Decrypt_Modules() {
 	return true;
 }
 
+#ifdef OF_LOAD_ROM_MODULES
+// Module name as the kernel reports it: no directory, no ".ko", '-' as '_'.
+// Takes the first word, so it also accepts a line of /proc/modules.
+static std::string Canonical_Module_Name(const std::string& line) {
+	std::string name = android::base::Trim(line);
+	name = name.substr(0, name.find_first_of(" \t"));
+	name.erase(0, name.find_last_of('/') + 1);
+	if (android::base::EndsWith(name, ".ko"))
+		name.resize(name.size() - 3);
+	std::replace(name.begin(), name.end(), '-', '_');
+	return name;
+}
+
+// Decompresses the concatenated LZ4 (legacy) or gzip vendor ramdisk fragments.
+static std::string Inflate_Vendor_Ramdisk(const std::string& in) {
+	static const size_t kLz4Block = 8 << 20;
+	std::string out;
+	size_t pos = 0;
+	while (pos + 4 <= in.size()) {
+		if (!memcmp(&in[pos], "\x02\x21\x4c\x18", 4)) {
+			for (pos += 4; pos + 4 <= in.size();) {
+				uint32_t len;
+				memcpy(&len, &in[pos], sizeof(len));
+				if (len == 0x184c2102)
+					break;
+				pos += 4;
+				if (len == 0 || len > in.size() - pos)
+					return out;
+				const size_t old = out.size();
+				out.resize(old + kLz4Block);
+				const int n = LZ4_decompress_safe(&in[pos], &out[old], len, kLz4Block);
+				out.resize(old + std::max(n, 0));
+				if (n < 0)
+					return out;
+				pos += len;
+			}
+		} else if (!memcmp(&in[pos], "\x1f\x8b", 2)) {
+			z_stream zs{};
+			if (inflateInit2(&zs, 16 + MAX_WBITS) != Z_OK)
+				return out;
+			zs.next_in = reinterpret_cast<Bytef*>(const_cast<char*>(&in[pos]));
+			zs.avail_in = in.size() - pos;
+			int ret = Z_OK;
+			while (ret == Z_OK) {
+				const size_t old = out.size();
+				out.resize(old + (1 << 20));
+				zs.next_out = reinterpret_cast<Bytef*>(&out[old]);
+				zs.avail_out = 1 << 20;
+				ret = inflate(&zs, Z_NO_FLUSH);
+				out.resize(old + (1 << 20) - zs.avail_out);
+			}
+			pos = in.size() - zs.avail_in;
+			inflateEnd(&zs);
+			if (ret != Z_STREAM_END)
+				return out;
+		} else {
+			break;
+		}
+	}
+	return out;
+}
+
+// Returns the last regular file called `name` in concatenated newc cpio archives.
+static std::string Find_Cpio_File(const std::string& cpio, const std::string& name) {
+	std::string found;
+	auto field = [&](size_t pos, int index) {
+		return strtoul(cpio.substr(pos + 6 + 8 * index, 8).c_str(), nullptr, 16);
+	};
+	for (size_t pos = 0; pos + 110 <= cpio.size();) {
+		if (cpio.compare(pos, 6, "070701") != 0 && cpio.compare(pos, 6, "070702") != 0) {
+			pos = (pos | 3) + 1;  // trailer padding between archives
+			continue;
+		}
+		const size_t mode = field(pos, 1), size = field(pos, 6), name_len = field(pos, 11);
+		const size_t data = (pos + 110 + name_len + 3) & ~size_t{3};
+		if (name_len == 0 || data > cpio.size() || size > cpio.size() - data)
+			break;
+		std::string entry = cpio.substr(pos + 110, name_len - 1);
+		if (android::base::StartsWith(entry, "./"))
+			entry.erase(0, 2);
+		if ((mode & S_IFMT) == S_IFREG && entry == name)
+			found = cpio.substr(data, size);
+		pos = (data + size + 3) & ~size_t{3};
+	}
+	return found;
+}
+
+// Reads the ROM's modules.load.recovery from the vendor_boot ramdisk. The copy in
+// the initramfs is absent when the recovery ramdisk replaces it with a dangling
+// link to keep the ROM's first-stage init on the normal-boot modules.load.
+static std::string Read_Vendor_Boot_Module_List() {
+	const std::string path = "/dev/block/by-name/vendor_boot" +
+		android::base::GetProperty("ro.boot.slot_suffix", "");
+	android::base::unique_fd fd(open(path.c_str(), O_RDONLY | O_CLOEXEC));
+	uint8_t header[2112];
+	if (fd < 0 || !android::base::ReadFully(fd, header, sizeof(header)) ||
+	    memcmp(header, "VNDRBOOT", 8) != 0)
+		return {};
+	auto u32 = [&](size_t offset) {
+		uint32_t value;
+		memcpy(&value, header + offset, sizeof(value));
+		return value;
+	};
+	const uint32_t page_size = u32(12), ramdisk_size = u32(24), header_size = u32(2096);
+	if (page_size == 0 || ramdisk_size == 0 || ramdisk_size > (256u << 20))
+		return {};
+	std::string ramdisk(ramdisk_size, '\0');
+	const off64_t offset = (static_cast<off64_t>(header_size) + page_size - 1) / page_size * page_size;
+	if (!android::base::ReadFullyAtOffset(fd, ramdisk.data(), ramdisk.size(), offset))
+		return {};
+	return Find_Cpio_File(Inflate_Vendor_Ramdisk(ramdisk), "lib/modules/modules.load.recovery");
+}
+
+static bool Display_Device_Ready() {
+	if (TWFunc::Path_Exists("/dev/graphics/fb0"))
+		return true;
+	if (!TWFunc::Path_Exists("/dev/dri/card0"))
+		return false;
+	DIR* d = opendir("/sys/class/drm");
+	if (!d)
+		return true;
+	bool saw_connector = false;
+	bool connected = false;
+	for (struct dirent* de = readdir(d); de != nullptr; de = readdir(d)) {
+		if (!android::base::StartsWith(de->d_name, "card0-"))
+			continue;
+		std::string status;
+		if (!android::base::ReadFileToString(std::string("/sys/class/drm/") + de->d_name + "/status", &status))
+			continue;
+		saw_connector = true;
+		if (android::base::Trim(status) == "connected") {
+			connected = true;
+			break;
+		}
+	}
+	closedir(d);
+	return !saw_connector || connected;
+}
+
+// Loads the ROM's recovery module list and TW_LOAD_VENDOR_MODULES from the
+// ROM's own module directories. Order, dependencies and blocklist are the ROM's.
+static int Load_Rom_Modules(const std::string& kernel_release) {
+	const std::string base_dir(VENDOR_BOOT_MODULE_DIR);
+	const std::string release_dir = kernel_release.empty() ? base_dir : base_dir + "/" + kernel_release;
+
+	std::string rom_list;
+	if (!android::base::ReadFileToString(release_dir + "/modules.load.recovery", &rom_list))
+		android::base::ReadFileToString(base_dir + "/modules.load.recovery", &rom_list);
+	if (rom_list.empty())
+		rom_list = Read_Vendor_Boot_Module_List();
+	LOGINFO("The ROM's recovery module list has %zu bytes\n", rom_list.size());
+	std::vector<std::string> wanted = android::base::Split(rom_list, "\n");
+	wanted.insert(wanted.end(), kernel_modules_requested.begin(), kernel_modules_requested.end());
+
+	// Names that are loaded, or are on the list already
+	std::unordered_set<std::string> seen;
+	std::vector<std::string> loaded;
+	TWFunc::read_file("/proc/modules", loaded);
+	for (const auto& line : loaded)
+		seen.insert(Canonical_Module_Name(line));
+	std::string load_list;
+	for (const auto& line : wanted) {
+		const std::string name = Canonical_Module_Name(line);
+		if (!name.empty() && name[0] != '#' && seen.insert(name).second)
+			load_list += name + "\n";
+	}
+	if (load_list.empty()) {
+		LOGINFO("Requested modules are loaded\n");
+		return kernel_modules_requested.size();
+	}
+
+	// The ramdisk directories come last: they resolve dependencies that
+	// first-stage init loaded from vendor_boot.
+	std::vector<std::string> paths;
+	for (const std::string& dir : {std::string(VENDOR_DLKM_MODULE_DIR), std::string(SYSTEM_DLKM_MODULE_DIR),
+	                               release_dir, base_dir}) {
+		if (TWFunc::Path_Exists(dir + "/modules.dep") &&
+		    std::find(paths.begin(), paths.end(), dir) == paths.end())
+			paths.push_back(dir);
+	}
+	if (paths.empty())
+		return 0;
+
+	const std::string list_dir = "/tmp/fox_rom_modules";
+	TWFunc::Recursive_Mkdir(list_dir);
+	TWFunc::write_to_file(list_dir + "/modules.load.twrp", load_list);
+	paths.push_back(list_dir);
+
+	const bool had_display = Display_Device_Ready();
+	Modprobe m(paths, "modules.load.twrp", true);
+	m.LoadListedModules(false);
+	const int modules_loaded = m.GetModuleCount();
+	LOGINFO("Loaded %d modules from the ROM's module directories\n", modules_loaded);
+
+	// The display driver can be one of them. Give ueventd and the DRM
+	// connector a short time before the GUI starts.
+	for (int i = 0; modules_loaded > 0 && !had_display && i < 160 && !Display_Device_Ready(); ++i)
+		usleep(25000);
+	return modules_loaded;
+}
+#endif
+
 bool KernelModuleLoader::Load_Vendor_Modules() {
 	// check /lib/modules (ramdisk vendor_boot)
 	// check /lib/modules/N.N (ramdisk vendor_boot)
@@ -245,6 +457,13 @@ bool KernelModuleLoader::Load_Vendor_Modules() {
 
 	if (android::base::GetBoolProperty(TW_MODULES_MOUNTED_PROP, false))
 		return true;
+#ifdef OF_LOAD_ROM_MODULES
+	// Process_Fstab sets the property later and can call this again before that
+	static bool done = false;
+	if (done)
+		return true;
+	done = true;
+#endif
 
 	int modules_loaded = 0;
 #ifdef TW_INCLUDE_CRYPTO
@@ -367,6 +586,11 @@ bool KernelModuleLoader::Load_Vendor_Modules() {
 	Stage_Post_Decrypt_Modules();
 #endif
 
+#ifdef OF_LOAD_ROM_MODULES
+	if (sys_dlkm)
+		sys_dlkm->Mount(true);
+	modules_loaded += Load_Rom_Modules(rls);
+#else
 	for (auto&& module_dir : vendor_module_dirs) {
 		modules_loaded += Try_And_Load_Modules(module_dir, true);
 		if (modules_loaded >= expected_module_count)
@@ -376,6 +600,7 @@ bool KernelModuleLoader::Load_Vendor_Modules() {
 	modules_loaded += Try_And_Load_Modules(vendor_dlkm_base_dir, true);
 	if (modules_loaded >= expected_module_count)
 		goto exit;
+#endif
 
 	goto exit;
 
@@ -408,7 +633,14 @@ exit:
 	if (modules_loaded == 0)
 		DataManager::SetValue("of_request_switch_control_mode", "1");
 
+#ifdef OF_LOAD_ROM_MODULES
+	// The backlight driver can be one of the modules loaded above.
+	// Process_Fstab sets the property after it unmounts the ROM's /vendor.
+	if (!DataManager::GetIntValue("tw_has_brightnesss_file"))
+		DataManager::SetBrightnessDefaults();
+#else
 	android::base::SetProperty(TW_MODULES_MOUNTED_PROP, "true");
+#endif
 
 	return true;
 }

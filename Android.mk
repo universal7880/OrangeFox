@@ -405,6 +405,11 @@ ifneq ($(TW_LOAD_VENDOR_MODULES),)
     ifeq ($(TW_LOAD_PREBUILT_MODULES_AT_FIRST),true)
         LOCAL_CFLAGS += -DTW_LOAD_PREBUILT_MODULES_AT_FIRST
     endif
+    # Load the installed ROM's recovery module list from the ROM's own
+    # partitions, so the recovery image needs no kernel modules.
+    ifeq ($(OF_LOAD_ROM_MODULES),1)
+        LOCAL_CFLAGS += -DOF_LOAD_ROM_MODULES
+    endif
 endif
 
 ifneq ($(TW_POST_DECRYPT_MODULES),)
