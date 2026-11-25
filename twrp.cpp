@@ -630,6 +630,7 @@ int main(int argc, char **argv) {
 	} else {
 		process_recovery_mode(adb_bu_fifo, startup.Should_Skip_Decryption());
 	}
+	property_set("orangefox.recovery.ready", "1");
 #ifndef OF_ALLOW_EARLY_SETTINGS_LOAD
 	// Language
 	PageManager::LoadLanguage(DataManager::GetStrValue("tw_language"));
