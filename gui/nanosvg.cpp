@@ -27,6 +27,7 @@
 #include <string.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <string>
 #include <sstream>
 #include <iostream>
@@ -70,6 +71,13 @@ int res_create_svg_surface(const char* name, float scale, gr_surface* pSurface) 
 	}
 
 	nsvgRasterize(rast, image, 0, 0, scale, (unsigned char*)img, w, h, w*4);
+
+	// NanoSVG emits RGBA bytes. Apply the same channel order as the PNG loader.
+	if (res_swap_red_blue()) {
+		auto* pixel = reinterpret_cast<unsigned char*>(img);
+		for (size_t i = 0; i < static_cast<size_t>(w) * h; ++i, pixel += 4)
+			std::swap(pixel[0], pixel[2]);
+	}
 
 	GGLSurface *surface;
 	surface = (GGLSurface *)malloc(sizeof(GGLSurface));

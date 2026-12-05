@@ -224,9 +224,8 @@ int res_create_surface_png(const char* name, gr_surface* pSurface) {
         goto exit;
     }
 
-#if defined(RECOVERY_ARGB) || defined(RECOVERY_BGRA) || defined(RECOVERY_ABGR)
-    png_set_bgr(png_ptr);
-#endif
+    if (res_swap_red_blue())
+        png_set_bgr(png_ptr);
 
     p_row = reinterpret_cast<unsigned char*>(malloc(width * 4));
     if (p_row == NULL) {
@@ -451,6 +450,14 @@ int res_scale_surface(gr_surface source, gr_surface* destination, float scale_w,
     res_free_surface(source);
     source = NULL;
     return 0;
+}
+
+bool res_swap_red_blue(void) {
+#if defined(RECOVERY_ARGB) || defined(RECOVERY_BGRA) || defined(RECOVERY_ABGR)
+    return true;
+#else
+    return false;
+#endif
 }
 
 int res_get_pixel_format(void) {
