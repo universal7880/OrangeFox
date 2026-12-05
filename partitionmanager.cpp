@@ -3520,7 +3520,7 @@ bool TWPartitionManager::Flash_Image(string& path, string& filename) {
 		flash_part->Backup_FileName = filename;
 #ifdef TW_FLASH_RETROFIT_LOGICAL_IMAGES
 		if (flash_part->Mount_Point == "/super") {
-			gui_err("Select System or Vendor to flash a logical partition");
+			gui_err("Select a logical partition to flash its image");
 			return false;
 		}
 		if (flash_part->Can_Flash_Logical_Image()) {
@@ -4809,7 +4809,12 @@ bool TWPartitionManager::Prepare_Super_Volume(TWPartition* twrpPart) {
 	twrpPart->Set_Can_Be_Backed_Up(false);
 	twrpPart->Set_Can_Be_Wiped(false);
 
+#ifdef TW_FLASH_RETROFIT_LOGICAL_IMAGES
+	// Keep recovery's by-name aliases valid if the kernel assigns a new dm number.
+	TWFunc::Mapper_to_BootDevice("/dev/block/mapper/" + blk_device_partition, bare_partition_name);
+#else
 	TWFunc::Mapper_to_BootDevice(fstabEntry.blk_device, bare_partition_name);
+#endif
 	property_set("twrp.super.symlinks_created", "true");
 
     return true;
