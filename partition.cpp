@@ -36,6 +36,7 @@
 #include <pwd.h>
 #include <zlib.h>
 #include <sstream>
+#include <android-base/logging.h>
 #include <android-base/properties.h>
 #include <libsnapshot/snapshot.h>
 
@@ -850,8 +851,11 @@ if (TWFunc::Path_Exists("/data/unencrypted/key/version")) {
 	ExcludeAll(Mount_Point + "/per_boot"); // removed each boot by init
 	ExcludeAll(Mount_Point + "/gsi"); // cow devices
 	int retry_count = 3;
+	// stderr goes to recovery.log even when logd is absent.
+	auto previous_logger = android::base::SetLogger(&android::base::StderrLogger);
 	while (!android::keystore::Decrypt_DE() && --retry_count)
 		usleep(2000);
+	android::base::SetLogger(std::move(previous_logger));
 	if (retry_count > 0) {
 		PartitionManager.Set_Crypto_State();
 		Is_Encrypted = true;
