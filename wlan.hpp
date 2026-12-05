@@ -107,7 +107,6 @@ private:
     static std::string GetSupplicantConf();
     static std::string EscapeDoubleQuotes(const std::string& s);
     static std::string GetWpaCliBinary();
-    static std::string GetBusyboxBinary();
     static std::string FindBinary(const std::vector<std::string>& paths);
     static std::string GetIfconfigBinary();
 };
