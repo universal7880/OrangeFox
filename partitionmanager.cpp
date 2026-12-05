@@ -1428,7 +1428,8 @@ int TWPartitionManager::Run_Backup(bool adbbackup) {
 		disable_free_space_check = true;
 
 	if (!disable_free_space_check) {
-		if (free_space - (32 * 1024 * 1024) < total_bytes) {
+		constexpr uint64_t reserve = 32 * 1024 * 1024;
+		if (free_space < reserve || free_space - reserve < total_bytes) {
 			// We require an extra 32MB just in case
 			gui_err("no_space=Not enough free space on storage.");
 			return false;
@@ -4867,22 +4868,25 @@ private:
 };
 
 bool IsSingleDeviceSuper(const android::fs_mgr::LpMetadata& metadata,
-                        const std::string& physical_name, uint64_t size) {
+                        const std::string& physical_name, uint64_t physical_size) {
 	using namespace android::fs_mgr;
 	if (metadata.block_devices.size() != 1 ||
 	    GetBlockDevicePartitionName(metadata.block_devices.front()) != physical_name ||
-	    metadata.block_devices.front().size != size ||
 	    (metadata.block_devices.front().flags & LP_BLOCK_DEVICE_SLOT_SUFFIXED) ||
 	    (metadata.header.flags & LP_HEADER_FLAG_VIRTUAL_AB_DEVICE))
 		return false;
 
 	const auto& device = metadata.block_devices.front();
+	if (!device.size || device.size > physical_size || device.size % LP_SECTOR_SIZE ||
+	    device.first_logical_sector > device.size / LP_SECTOR_SIZE)
+		return false;
+	const uint64_t layout_sectors = device.size / LP_SECTOR_SIZE;
 	std::vector<std::pair<uint64_t, uint64_t>> ranges;
 	for (const auto& extent : metadata.extents) {
 		if (extent.target_type != LP_TARGET_TYPE_LINEAR || extent.target_source != 0 ||
 		    !extent.num_sectors || extent.target_data < device.first_logical_sector ||
-		    extent.target_data > size / LP_SECTOR_SIZE ||
-		    extent.num_sectors > size / LP_SECTOR_SIZE - extent.target_data)
+		    extent.target_data > layout_sectors ||
+		    extent.num_sectors > layout_sectors - extent.target_data)
 			return false;
 		ranges.emplace_back(extent.target_data, extent.target_data + extent.num_sectors);
 	}
@@ -4906,6 +4910,22 @@ bool SameSuperMetadata(const android::fs_mgr::LpMetadata& a,
 
 }  // namespace
 
+uint64_t TWPartitionManager::Get_Retrofit_Super_Size() {
+	using namespace android::fs_mgr;
+	const std::string super = Get_Super_Partition();
+	android::base::unique_fd device(open(super.c_str(), O_RDONLY | O_CLOEXEC));
+	uint64_t physical_size = 0;
+	if (device < 0 || !fs_mgr_get_slot_suffix().empty() ||
+	    ioctl(device, BLKGETSIZE64, &physical_size) < 0)
+		return 0;
+
+	auto metadata = ReadMetadata(OpenSuperImage(device.get()), super, 0);
+	if (!metadata ||
+	    !IsSingleDeviceSuper(*metadata, super.substr(super.find_last_of('/') + 1), physical_size))
+		return 0;
+	return metadata->block_devices.front().size;
+}
+
 bool TWPartitionManager::Copy_Retrofit_Super(PartitionSettings* settings) {
 	using namespace android::fs_mgr;
 	using android::base::unique_fd;
@@ -4925,15 +4945,15 @@ bool TWPartitionManager::Copy_Retrofit_Super(PartitionSettings* settings) {
 
 	unique_fd probe(open(super.c_str(), O_RDONLY | O_CLOEXEC));
 	struct stat physical;
-	uint64_t size = 0;
+	uint64_t physical_size = 0;
 	if (probe < 0 || fstat(probe, &physical) < 0 || !S_ISBLK(physical.st_mode) ||
-	    ioctl(probe, BLKGETSIZE64, &size) < 0 || !size) {
+	    ioctl(probe, BLKGETSIZE64, &physical_size) < 0 || !physical_size) {
 		gui_err("Cannot identify the physical Super device");
 		return false;
 	}
 	auto previous = ReadMetadata(OpenSuperImage(probe.get()), super, slot);
 	if ((!previous && !restore) ||
-	    (previous && !IsSingleDeviceSuper(*previous, physical_name, size))) {
+	    (previous && !IsSingleDeviceSuper(*previous, physical_name, physical_size))) {
 		gui_err("Cannot verify the current single-device Super layout");
 		return false;
 	}
@@ -4944,16 +4964,23 @@ bool TWPartitionManager::Copy_Retrofit_Super(PartitionSettings* settings) {
 		image.reset(open(image_path.c_str(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW));
 		struct stat info;
 		if (image < 0 || fstat(image, &info) < 0 || !S_ISREG(info.st_mode) ||
-		    info.st_size < 0 || static_cast<uint64_t>(info.st_size) != size) {
-			gui_err("Super backup must match the physical partition size");
+		    info.st_size <= 0 || static_cast<uint64_t>(info.st_size) > physical_size) {
+			gui_err("Invalid Super backup file size");
 			return false;
 		}
 		incoming = ReadMetadata(OpenSuperImage(image.get()), super, slot);
-		if (!incoming || !IsSingleDeviceSuper(*incoming, physical_name, size)) {
+		if (!incoming || !IsSingleDeviceSuper(*incoming, physical_name, physical_size)) {
 			gui_err("Super backup has incompatible LP metadata");
 			return false;
 		}
+		const uint64_t image_lp_size = incoming->block_devices.front().size;
+		if (static_cast<uint64_t>(info.st_size) != image_lp_size ||
+		    (previous && previous->block_devices.front().size != image_lp_size)) {
+			gui_err("Super backup size must match the declared LP layout");
+			return false;
+		}
 	}
+	const uint64_t copy_size = (restore ? incoming : previous)->block_devices.front().size;
 
 	auto& dm = DeviceMapper::Instance();
 	const std::string block_id = std::to_string(major(physical.st_rdev)) + ":" +
@@ -5051,7 +5078,7 @@ bool TWPartitionManager::Copy_Retrofit_Super(PartitionSettings* settings) {
 	uint64_t locked_size = 0;
 	if (device < 0 || fstat(device, &locked) < 0 || !S_ISBLK(locked.st_mode) ||
 	    locked.st_rdev != physical.st_rdev || ioctl(device, BLKGETSIZE64, &locked_size) < 0 ||
-	    locked_size != size) {
+	    locked_size != physical_size) {
 		gui_err("Super operation stopped because the physical device could not be locked");
 		device.reset();
 		remap_previous();
@@ -5083,10 +5110,10 @@ bool TWPartitionManager::Copy_Retrofit_Super(PartitionSettings* settings) {
 	bool write_started = false;
 	if (settings->progress) {
 		settings->progress->SetLabel(settings->Part->Backup_Display_Name);
-		settings->progress->SetPartitionSize(size);
+		settings->progress->SetPartitionSize(copy_size);
 	}
-	while (ok && copied < size) {
-		const size_t count = std::min<uint64_t>(size - copied, buffer.size());
+	while (ok && copied < copy_size) {
+		const size_t count = std::min<uint64_t>(copy_size - copied, buffer.size());
 		if (Check_Backup_Cancel() || !android::base::ReadFully(source, buffer.data(), count)) {
 			ok = false;
 			break;
@@ -5104,7 +5131,7 @@ bool TWPartitionManager::Copy_Retrofit_Super(PartitionSettings* settings) {
 	std::unique_ptr<LpMetadata> restored;
 	if (restore && ok) {
 		restored = ReadMetadata(OpenSuperImage(device.get()), super, slot);
-		ok = restored && IsSingleDeviceSuper(*restored, physical_name, size) &&
+		ok = restored && IsSingleDeviceSuper(*restored, physical_name, physical_size) &&
 		     SameSuperMetadata(*restored, *incoming);
 	}
 	device.reset();
@@ -5181,6 +5208,9 @@ void TWPartitionManager::Setup_Super_Partition() {
 	superPartition->Is_Present = true;
 	superPartition->Is_SubPartition = false;
 	superPartition->Setup_Image();
+#ifdef TW_FLASH_RETROFIT_LOGICAL_IMAGES
+	superPartition->Update_Size(false);
+#endif
 	Add_Partition(superPartition);
 	PartitionManager.Output_Partition(superPartition);
 }

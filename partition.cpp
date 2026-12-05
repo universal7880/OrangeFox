@@ -3298,6 +3298,14 @@ bool TWPartition::Restore_Image(PartitionSettings *part_settings) {
 }
 
 bool TWPartition::Update_Size(bool Display_Error) {
+#ifdef TW_FLASH_RETROFIT_LOGICAL_IMAGES
+	if (Mount_Point == "/super") {
+		Size = Used = Backup_Size = PartitionManager.Get_Retrofit_Super_Size();
+		Free = 0;
+		Can_Be_Backed_Up = Backup_Size != 0;
+		return Can_Be_Backed_Up;
+	}
+#endif
 	bool ret = false, Was_Already_Mounted = false, ro = false;
 	
 	if (Mount_Point == TW_NAS_MOUNT_POINT || Current_File_System == "fuse.nas") {
