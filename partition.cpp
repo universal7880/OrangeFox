@@ -3159,6 +3159,13 @@ bool TWPartition::Backup_Dump_Image(PartitionSettings *part_settings) {
 }
 
 unsigned long long TWPartition::Get_Restore_Size(PartitionSettings *part_settings) {
+#ifdef TW_FLASH_RETROFIT_LOGICAL_IMAGES
+	if (Mount_Point == "/super") {
+		const auto path = part_settings->Backup_Folder + "/" + Backup_FileName;
+		Restore_Size = PartitionManager.Get_Retrofit_Super_Restore_Size(path);
+		return Restore_Size;
+	}
+#endif
 	if (!part_settings->adbbackup) {
 		InfoManager restore_info(part_settings->Backup_Folder + "/" + Backup_Name + ".info");
 		if (restore_info.LoadValues() == 0) {

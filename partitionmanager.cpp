@@ -1286,7 +1286,11 @@ bool TWPartitionManager::Backup_Partition(PartitionSettings *part_settings) {
 		sync();
 		sync();
 		string Full_Filename = part_settings->Backup_Folder + "/" + part_settings->Part->Backup_FileName;
-		if (!part_settings->adbbackup && part_settings->generate_digest) {
+		if (!part_settings->adbbackup && part_settings->generate_digest
+#ifdef TW_FLASH_RETROFIT_LOGICAL_IMAGES
+		    && part_settings->Part->Mount_Point != "/super"
+#endif
+		) {
 			if (!twrpDigestDriver::Make_Digest(Full_Filename))
 				goto backup_error;
 		}
@@ -1753,7 +1757,11 @@ int TWPartitionManager::Run_Restore(const string& Restore_Name) {
 					gui_msg(Msg(msg::kWarning, "restore_system_context=Unable to get default context for {1} -- Android may not boot.")(Get_Android_Root_Path()));
 				}
 
-				if (check_digest > 0 && !twrpDigestDriver::Check_Digest(Full_Filename))
+				if (check_digest > 0
+#ifdef TW_FLASH_RETROFIT_LOGICAL_IMAGES
+				    && part_settings.Part->Mount_Point != "/super"
+#endif
+				    && !twrpDigestDriver::Check_Digest(Full_Filename))
 					return false;
 				part_settings.partition_count++;
 				part_settings.total_restore_size += part_settings.Part->Get_Restore_Size(&part_settings);
@@ -4948,6 +4956,69 @@ void TWPartitionManager::Setup_Super_Devices() {
 #ifdef TW_FLASH_RETROFIT_LOGICAL_IMAGES
 namespace {
 
+struct SuperBackupPart {
+	std::string path;
+	android::base::unique_fd fd;
+	uint64_t size;
+};
+
+constexpr size_t kMaxSuperBackupParts = 100;  // TWRP's thread-0 suffixes, 000–099.
+
+std::string SuperBackupPartPath(const std::string& base, size_t index) {
+	char suffix[4];
+	snprintf(suffix, sizeof(suffix), "%03u", static_cast<unsigned>(index));
+	return base + suffix;
+}
+
+bool OpenSuperBackupParts(const std::string& base, std::vector<SuperBackupPart>& parts,
+                          uint64_t& size) {
+	const auto slash = base.find_last_of('/');
+	const std::string directory = base.substr(0, slash);
+	const std::string name = base.substr(slash + 1);
+	std::unique_ptr<DIR, decltype(&closedir)> dir(opendir(directory.c_str()), closedir);
+	if (!dir)
+		return false;
+
+	bool single = false;
+	std::vector<std::string> split;
+	errno = 0;
+	while (const auto* entry = readdir(dir.get())) {
+		const std::string filename = entry->d_name;
+		if (filename == name) {
+			single = true;
+		} else if (filename.size() == name.size() + 3 &&
+		           filename.compare(0, name.size(), name) == 0 &&
+		           filename.find_first_not_of("0123456789", name.size()) == std::string::npos) {
+			split.push_back(directory + "/" + filename);
+		}
+	}
+	if (errno || (single && !split.empty()) || split.size() > kMaxSuperBackupParts ||
+	    (!single && split.empty()))
+		return false;
+
+	std::sort(split.begin(), split.end());
+	if (single)
+		split.push_back(base);
+	for (size_t index = 0; index < split.size(); ++index) {
+		const auto& path = split[index];
+		if (!single && path != SuperBackupPartPath(base, index))
+			return false;
+		android::base::unique_fd fd(open(path.c_str(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK));
+		struct stat info;
+		if (fd < 0 || fstat(fd, &info) < 0 || !S_ISREG(info.st_mode) || info.st_size <= 0)
+			return false;
+		const auto part_size = static_cast<uint64_t>(info.st_size);
+		if (!single && (part_size > MAX_ARCHIVE_SIZE ||
+		    (index + 1 < split.size() && part_size != MAX_ARCHIVE_SIZE)))
+			return false;
+		if (part_size > UINT64_MAX - size)
+			return false;
+		parts.push_back({path, std::move(fd), part_size});
+		size += part_size;
+	}
+	return true;
+}
+
 class OpenSuperImage : public android::fs_mgr::PartitionOpener {
 public:
 	explicit OpenSuperImage(int fd) : fd_(fd) {}
@@ -5019,6 +5090,12 @@ uint64_t TWPartitionManager::Get_Retrofit_Super_Size() {
 	return metadata->block_devices.front().size;
 }
 
+uint64_t TWPartitionManager::Get_Retrofit_Super_Restore_Size(const std::string& path) {
+	std::vector<SuperBackupPart> parts;
+	uint64_t size = 0;
+	return OpenSuperBackupParts(path, parts, size) ? size : 0;
+}
+
 bool TWPartitionManager::Copy_Retrofit_Super(PartitionSettings* settings) {
 	using namespace android::fs_mgr;
 	using android::base::unique_fd;
@@ -5051,29 +5128,38 @@ bool TWPartitionManager::Copy_Retrofit_Super(PartitionSettings* settings) {
 		return false;
 	}
 
-	unique_fd image;
+	std::vector<SuperBackupPart> parts;
 	std::unique_ptr<LpMetadata> incoming;
 	if (restore) {
-		image.reset(open(image_path.c_str(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW));
-		struct stat info;
-		if (image < 0 || fstat(image, &info) < 0 || !S_ISREG(info.st_mode) ||
-		    info.st_size <= 0 || static_cast<uint64_t>(info.st_size) > physical_size) {
-			gui_err("Invalid Super backup file size");
+		uint64_t image_size = 0;
+		if (!OpenSuperBackupParts(image_path, parts, image_size) || image_size > physical_size) {
+			gui_err("Invalid Super backup parts or size");
 			return false;
 		}
-		incoming = ReadMetadata(OpenSuperImage(image.get()), super, slot);
+		incoming = ReadMetadata(OpenSuperImage(parts.front().fd.get()), super, slot);
 		if (!incoming || !IsSingleDeviceSuper(*incoming, physical_name, physical_size)) {
 			gui_err("Super backup has incompatible LP metadata");
 			return false;
 		}
 		const uint64_t image_lp_size = incoming->block_devices.front().size;
-		if (static_cast<uint64_t>(info.st_size) != image_lp_size ||
+		if (image_size != image_lp_size ||
 		    (previous && previous->block_devices.front().size != image_lp_size)) {
 			gui_err("Super backup size must match the declared LP layout");
 			return false;
 		}
+		// The generic verification setting can skip checksums for other backups.
+		// Always verify every Super part against its named checksum before unmapping.
+		for (const auto& part : parts) {
+			if (!twrpDigestDriver::Check_File_Digest(part.path, true, part.fd.get()))
+				return false;
+		}
 	}
 	const uint64_t copy_size = (restore ? incoming : previous)->block_devices.front().size;
+	const uint64_t part_count = (copy_size - 1) / MAX_ARCHIVE_SIZE + 1;
+	if (!restore && part_count > kMaxSuperBackupParts) {
+		gui_err("Super backup exceeds the supported number of parts");
+		return false;
+	}
 
 	auto& dm = DeviceMapper::Instance();
 	const std::string block_id = std::to_string(major(physical.st_rdev)) + ":" +
@@ -5185,41 +5271,53 @@ bool TWPartitionManager::Copy_Retrofit_Super(PartitionSettings* settings) {
 		remap_previous();
 		return false;
 	}
-	if (!restore) {
-		image.reset(open(image_path.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600));
-		if (image < 0) {
-			gui_err("Cannot create Super backup file");
-			device.reset();
-			remap_previous();
-			return false;
-		}
-	}
-
-	const int source = restore ? image.get() : device.get();
-	const int destination = restore ? device.get() : image.get();
+	std::vector<std::string> backup_paths;
 	std::vector<char> buffer(1024 * 1024);
 	uint64_t copied = 0;
-	bool ok = lseek64(source, 0, SEEK_SET) == 0;
 	bool write_started = false;
+	bool ok = lseek64(device, 0, SEEK_SET) == 0;
 	if (settings->progress) {
 		settings->progress->SetLabel(settings->Part->Backup_Display_Name);
 		settings->progress->SetPartitionSize(copy_size);
 	}
-	while (ok && copied < copy_size) {
-		const size_t count = std::min<uint64_t>(copy_size - copied, buffer.size());
-		if (Check_Backup_Cancel() || !android::base::ReadFully(source, buffer.data(), count)) {
-			ok = false;
-			break;
+
+	auto copy_part = [&](int source, int destination, uint64_t remaining) {
+		while (remaining) {
+			const size_t count = std::min<uint64_t>(remaining, buffer.size());
+			if (Check_Backup_Cancel() || !android::base::ReadFully(source, buffer.data(), count))
+				return false;
+			write_started = true;
+			if (!android::base::WriteFully(destination, buffer.data(), count))
+				return false;
+			remaining -= count;
+			copied += count;
+			if (settings->progress)
+				settings->progress->UpdateSize(copied);
 		}
-		write_started = true;
-		ok = android::base::WriteFully(destination, buffer.data(), count);
-		if (!ok)
-			break;
-		copied += count;
-		if (settings->progress)
-			settings->progress->UpdateSize(copied);
+		return true;
+	};
+
+	if (restore) {
+		for (auto& part : parts) {
+			if (!ok)
+				break;
+			ok = lseek64(part.fd, 0, SEEK_SET) == 0 && copy_part(part.fd, device, part.size);
+		}
+		ok = ok && fsync(device) == 0;
+	} else {
+		for (size_t index = 0; ok && index < part_count; ++index) {
+			const std::string path = part_count == 1 ? image_path : SuperBackupPartPath(image_path, index);
+			unique_fd output(open(path.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600));
+			if (output < 0) {
+				LOGERR("Cannot create Super backup part %s: %s\n", path.c_str(), strerror(errno));
+				ok = false;
+				break;
+			}
+			backup_paths.push_back(path);
+			ok = copy_part(device, output, std::min<uint64_t>(MAX_ARCHIVE_SIZE, copy_size - copied)) &&
+			     fsync(output) == 0;
+		}
 	}
-	ok = ok && fsync(destination) == 0;
 
 	std::unique_ptr<LpMetadata> restored;
 	if (restore && ok) {
@@ -5228,16 +5326,28 @@ bool TWPartitionManager::Copy_Retrofit_Super(PartitionSettings* settings) {
 		     SameSuperMetadata(*restored, *incoming);
 	}
 	device.reset();
-	image.reset();
 
 	if (!restore) {
+		const bool remapped = remap_previous();
+		if (ok) {
+			for (const auto& path : backup_paths) {
+				if (!twrpDigestDriver::Write_Digest(path)) {
+					ok = false;
+					break;
+				}
+			}
+		}
 		if (!ok) {
-			unlink(image_path.c_str());
+			for (const auto& path : backup_paths) {
+				unlink(path.c_str());
+				unlink((path + ".sha2").c_str());
+				unlink((path + ".md5").c_str());
+			}
 			gui_err("Super backup did not complete");
 		}
 		if (ok && settings->progress)
 			settings->progress->UpdateDisplayDetails(true);
-		return remap_previous() && ok;
+		return remapped && ok;
 	}
 	if (!write_started) {
 		gui_err("Super restore could not read the backup before writing");

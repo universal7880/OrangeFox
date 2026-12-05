@@ -17,6 +17,8 @@
 */
 
 
+#include <android-base/file.h>
+#include <android-base/unique_fd.h>
 #include <cstdio>
 #include <fcntl.h>
 #include <string>
@@ -36,7 +38,25 @@
 
 std::vector<string> PartFilenames;
 
+static bool DigestFileDescriptor(int fd, twrpDigest* digest) {
+	unsigned char buffer[64 * 1024];
+	off64_t offset = 0;
+	while (true) {
+		const ssize_t bytes = TEMP_FAILURE_RETRY(pread64(fd, buffer, sizeof(buffer), offset));
+		if (bytes < 0)
+			return false;
+		if (bytes == 0)
+			return true;
+		digest->update(buffer, bytes);
+		offset += bytes;
+	}
+}
+
 bool twrpDigestDriver::Check_File_Digest(const string& Filename) {
+	return Check_File_Digest(Filename, false, -1);
+}
+
+bool twrpDigestDriver::Check_File_Digest(const string& Filename, bool required, int fd) {
 	twrpDigest *digest;
 	string digestfile = Filename, file_name = Filename;
 	string digest_str;
@@ -73,6 +93,10 @@ bool twrpDigestDriver::Check_File_Digest(const string& Filename) {
 
 	if (!TWFunc::Path_Exists(digestfile)) {
 		delete digest;
+		if (required) {
+			gui_msg(Msg(msg::kError, "Missing checksum for {1}")(Filename));
+			return false;
+		}
 		gui_msg(Msg(msg::kWarning, "no_digest=Skipping Digest check: no Digest file found"));
 		return true;
 	}
@@ -84,11 +108,15 @@ bool twrpDigestDriver::Check_File_Digest(const string& Filename) {
 		return false;
 	}
 
-	if (!stream_file_to_digest(file_name, digest)) {
+	if (!(fd >= 0 ? DigestFileDescriptor(fd, digest) : stream_file_to_digest(file_name, digest))) {
 		delete digest;
 		return false;
 	}
 	string digest_check = digest->return_digest_string();
+	if (digest_check.empty()) {
+		delete digest;
+		return false;
+	}
 	digest_check = digest_check + "  " + TWFunc::Get_Filename(file_name);
 	if (digest_check == digest_str) {
 		if (use_sha2)
@@ -197,16 +225,16 @@ bool twrpDigestDriver::Write_Digest(string Full_Filename) {
 	digest_str = digest_str + "  " + TWFunc::Get_Filename(Full_Filename) + "\n";
 	LOGINFO("digest_filename: %s\n", digest_filename.c_str());
 
-	if (TWFunc::write_to_file(digest_filename, digest_str)) {
-		tw_set_default_metadata(digest_filename.c_str());
-		gui_msg("digest_created= * Digest Created.");
-	}
-	else {
+	android::base::unique_fd fd(open(digest_filename.c_str(),
+	                                O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC | O_NOFOLLOW, 0644));
+	const bool saved = fd >= 0 && android::base::WriteStringToFd(digest_str, fd) && fsync(fd) == 0;
+	delete digest;
+	if (!saved) {
 		gui_err("digest_error= * Digest Error!");
-		delete digest;
 		return false;
 	}
-	delete digest;
+	tw_set_default_metadata(digest_filename.c_str());
+	gui_msg("digest_created= * Digest Created.");
 	return true;
 }
 
@@ -235,18 +263,8 @@ bool twrpDigestDriver::Make_Digest(string Full_Filename) {
 }
 
 bool twrpDigestDriver::stream_file_to_digest(string filename, twrpDigest* digest) {
-	char buf[4096];
-	int bytes;
-
-	int fd = open(filename.c_str(), O_RDONLY);
-	if (fd < 0) {
-		return false;
-	}
-	while ((bytes = read(fd, &buf, sizeof(buf))) != 0) {
-		digest->update((unsigned char*)buf, bytes);
-	}
-	close(fd);
-	return true;
+	android::base::unique_fd fd(open(filename.c_str(), O_RDONLY | O_CLOEXEC));
+	return fd >= 0 && DigestFileDescriptor(fd, digest);
 }
 
 int twrpDigestDriver::Run_Digest() { //translate
