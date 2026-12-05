@@ -454,6 +454,8 @@ public:
 	bool Is_NAS_Path(const std::string& Path);                               // Checks whether a path belongs to the virtual NAS storage target
 	void Set_Crypto_State();                                                  // Sets encryption state for devices (ro.crypto.state)
 	int Set_Crypto_Type(const char* crypto_type);                             // Sets encryption type for FDE (block) and FBE (file) devices (ro.crypto.type)
+	bool Start_Recovery_Crypto(bool& unmount_vendor, bool for_ce);
+	void Stop_Recovery_Crypto(bool unmount_vendor);
 	void Unlock_Block_Partitions();                                           // Unlock all block devices after update_engine runs
 	bool Unmap_Super_Devices();                                               // Unmap super devices in TWRP
 	bool Check_Pending_Merges();                                              // Check and run pending merges on data for VAB devices
