@@ -1,5 +1,9 @@
 #include "wlan.hpp"
 
+#include <android-base/file.h>
+#include <android-base/properties.h>
+#include <arpa/inet.h>
+
 #include <cctype>
 #include <cerrno>
 #include <cstdio>
@@ -963,15 +967,13 @@ bool Wlan::TestConnection()
         return true;
     }
 
-    std::string busybox = GetBusyboxBinary();
-    if (busybox.empty())
-        busybox = "busybox";
+    const std::string ping = "/system/bin/toybox ping";
 
     std::string internet_output;
-    bool internet_ok = RunCommand(busybox + " ping -c 1 -w 4 1.1.1.1 2>&1", internet_output);
+    bool internet_ok = RunCommand(ping + " -c 1 -w 4 1.1.1.1 2>&1", internet_output);
 
     std::string dns_output;
-    bool dns_ok = RunCommand(busybox + " ping -c 1 -w 4 bing.com 2>&1", dns_output);
+    bool dns_ok = RunCommand(ping + " -c 1 -w 4 bing.com 2>&1", dns_output);
 
     LOGINFO("WLAN test internet output:\n%s\n", internet_output.c_str());
     LOGINFO("WLAN test DNS output:\n%s\n", dns_output.c_str());
@@ -1460,7 +1462,25 @@ bool Wlan::StartDhcp() {
         return false;
     }
 
-    return RunCommand(dhcptool + " " + iface + " >/tmp/dhcptool.log 2>&1");
+    if (!RunCommand(dhcptool + " " + iface + " >/tmp/dhcptool.log 2>&1"))
+        return false;
+
+    std::string config;
+    for (const char* slot : {"dns1", "dns2"}) {
+        auto address = android::base::GetProperty("net." + iface + "." + slot, "");
+        in_addr parsed;
+        if (inet_pton(AF_INET, address.c_str(), &parsed) == 1 && parsed.s_addr != INADDR_ANY)
+            config += "nameserver " + address + "\n";
+    }
+
+    constexpr char temp_config[] = "/etc/resolv.conf.tmp";
+    if (!android::base::WriteStringToFile(config, temp_config, 0644, 0, 0) ||
+        rename(temp_config, "/etc/resolv.conf") < 0) {
+        LOGERR("WLAN: unable to update /etc/resolv.conf: %s\n", strerror(errno));
+        unlink(temp_config);
+        unlink("/etc/resolv.conf");
+    }
+    return true;
 }
 
 bool Wlan::StopDhcp() {
@@ -1880,16 +1900,6 @@ std::string Wlan::GetWpaCliBinary() {
         "/vendor/bin/hw/wpa_cli",
         "/system_ext/bin/wpa_cli",
         "/sbin/wpa_cli"
-    });
-}
-
-std::string Wlan::GetBusyboxBinary() {
-    return FindBinary({
-        "/system/bin/busybox",
-        "/sbin/busybox",
-        "/vendor/bin/busybox",
-        "/system/xbin/busybox",
-        "/bin/busybox"
     });
 }
 

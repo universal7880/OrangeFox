@@ -452,6 +452,14 @@ ifneq ($(TW_EXCLUDE_BASH), true)
     RECOVERY_LIBRARY_SOURCE_FILES += $(TARGET_OUT_SYSTEM_EXT_SHARED_LIBRARIES)/libncurses.so
 endif
 
+ifeq ($(OF_ENABLE_WLAN),1)
+recovery_wlan_libraries := $(TARGET_OUT_VENDOR_SHARED_LIBRARIES)/libnl.so \
+    $(TARGET_OUT_SHARED_LIBRARIES)/libnetutils.so
+# Prefer the vendor libnl used by the supplicant.
+RECOVERY_LIBRARY_SOURCE_FILES := $(filter-out %/libnl.so,$(RECOVERY_LIBRARY_SOURCE_FILES))
+RECOVERY_LIBRARY_SOURCE_FILES += $(recovery_wlan_libraries)
+endif
+
 include $(CLEAR_VARS)
 LOCAL_MODULE := relink_libraries
 LOCAL_MODULE_TAGS := optional
@@ -472,6 +480,9 @@ TARGET_RELINK_LIBRARY_MODULES :=  $(filter-out libdexfile, $(TARGET_BASE_LIBRARY
 LOCAL_REQUIRED_MODULES += $(TARGET_RELINK_LIBRARY_MODULES)
 # Refresh the ramdisk copy when the recovery UI library changes.
 LOCAL_ADDITIONAL_DEPENDENCIES += $(TARGET_OUT_SHARED_LIBRARIES)/libminuitwrp.so
+ifeq ($(OF_ENABLE_WLAN),1)
+LOCAL_ADDITIONAL_DEPENDENCIES += $(recovery_wlan_libraries)
+endif
 include $(BUILD_PHONY_PACKAGE)
 
 
