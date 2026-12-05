@@ -1062,8 +1062,7 @@ int GUIAction::mount(std::string arg)
     }
   else if (!simulate)
     {
-      PartitionManager.Mount_By_Path(arg, true);
-      PartitionManager.Add_MTP_Storage(arg);
+      PartitionManager.Mount_From_GUI(arg);
     }
   else
     gui_msg("simulating=Simulating actions...");
@@ -1082,7 +1081,7 @@ int GUIAction::unmount(std::string arg)
     }
   else if (!simulate)
     {
-      PartitionManager.UnMount_By_Path(arg, true);
+      PartitionManager.UnMount_From_GUI(arg);
     }
   else
     gui_msg("simulating=Simulating actions...");
@@ -2171,6 +2170,7 @@ int GUIAction::decrypt(std::string arg __unused)
 		DataManager::GetValue("tw_crypto_password", Password);
 
 		if (DataManager::GetIntValue(TW_IS_FBE)) {  // for FBE
+			DataManager::SetValue(TW_CRYPTO_PASSWORD, "");
 			DataManager::GetValue("tw_crypto_user_id", userID);
 			if (userID != "") {
 				op_status = PartitionManager.Decrypt_Device(Password, atoi(userID.c_str()));
