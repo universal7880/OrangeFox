@@ -381,6 +381,7 @@ public:
 #ifdef TW_FLASH_RETROFIT_LOGICAL_IMAGES
 	bool Copy_Retrofit_Super(PartitionSettings* settings);
 	uint64_t Get_Retrofit_Super_Size();
+	uint64_t Get_Retrofit_Super_Restore_Size(const std::string& path);
 #endif
 	bool Recreate_Logs_Dir();                                                 // Recreate TWRP_AB_LOGS_DIR after wipe
 	std::vector<users_struct>* Get_Users_List();                              // Returns pointer to list of users
