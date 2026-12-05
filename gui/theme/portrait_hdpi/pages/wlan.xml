@@ -285,6 +285,7 @@
 				</listitem>
 
 				<listitem name="Network Storage (NAS)">
+					<condition var1="fileexists" var2="/system/bin/rclone"/>
 					<icon res="smb_share"/>
 					<action function="page">nas_settings</action>
 				</listitem>

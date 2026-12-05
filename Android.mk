@@ -383,8 +383,6 @@ ifeq ($(TW_ENABLE_NETWORK), true)
     LOCAL_CFLAGS += -DTW_ENABLE_NETWORK
 endif
 ifeq ($(OF_ENABLE_WLAN),1)
-    TWRP_REQUIRED_MODULES += \
-        ttyd
     ifneq ($(wildcard external/curl/Android.bp),)
 	ifneq ($(OF_EXCLUDE_CURL),1)
 	    TWRP_REQUIRED_MODULES += curl
