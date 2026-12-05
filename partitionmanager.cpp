@@ -2430,8 +2430,21 @@ void TWPartitionManager::Post_Decrypt(const string& Block_Device) {
 
 		Update_System_Details();
 		Output_Partition(dat);
-		if (!android::base::StartsWith(dat->Actual_Block_Device, "/dev/block/mmcblk")) {
-		if (!dat->Bind_Mount(false))
+		// FBE can unlock internal storage directly on an mmcblk device.
+		if (dat->Is_FBE && dat->Has_Data_Media && !dat->Symlink_Mount_Point.empty()) {
+			struct stat source, alias;
+			const auto& target = dat->Symlink_Mount_Point;
+			if (stat(bind_path.c_str(), &source) == 0 && stat(target.c_str(), &alias) == 0) {
+				if (source.st_dev != alias.st_dev) {
+					if (!dat->Bind_Mount(false))
+						LOGERR("Cannot bind %s to %s\n", bind_path.c_str(), target.c_str());
+				} else if (source.st_ino != alias.st_ino &&
+				           (umount2(target.c_str(), 0) != 0 || !dat->Bind_Mount(false))) {
+					LOGERR("Cannot update %s to %s\n", target.c_str(), bind_path.c_str());
+				}
+			}
+		} else if (!android::base::StartsWith(dat->Actual_Block_Device, "/dev/block/mmcblk") &&
+		           !dat->Bind_Mount(false)) {
 			LOGERR("Unable to bind mount /sdcard to %s\n", dat->Storage_Path.c_str());
 		}
 	} else
