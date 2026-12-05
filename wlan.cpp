@@ -3,6 +3,9 @@
 #include <android-base/file.h>
 #include <android-base/properties.h>
 #include <arpa/inet.h>
+#include <net/if.h>
+#include <sys/ioctl.h>
+#include <sys/socket.h>
 
 #include <cctype>
 #include <cerrno>
@@ -53,7 +56,6 @@ static const char* WLAN_LIST_DIR       = "/tmp/wlan/list";
 static const char* WLAN_LIST_FILE      = "/tmp/wlan/list.txt";
 static const char* WLAN_SAVED_FILE     = "/tmp/wlan/saved.txt";
 static const char* WLAN_CONNECTED_FILE = "/tmp/wlan/connected_name.txt";
-static const char* WLAN_INFO_FILE      = "/tmp/wlan/info.txt";
 
 static const char* DEFAULT_WLAN_IFACE  = "wlan0";
 static const char* DEFAULT_CTRL_DIR    = "/tmp/recovery/sockets";
@@ -186,7 +188,8 @@ bool Wlan::Disable() {
 	RunCommand("rm -f /tmp/wlan/list_saved.txt");
 	RunCommand("rm -f /tmp/wlan/list_unsaved.txt");
 	RunCommand("rm -f /tmp/wlan/connected_name.txt");
-	RunCommand("rm -f /tmp/wlan/info.txt");
+	property_set("sys.fox.wlan.ip", "");
+	DataManager::SetValue("wlan_info_text", "");
 
 	EnsureTmpLayout();
 
@@ -918,6 +921,7 @@ bool Wlan::InfoLocked()
         DataManager::SetValue("wlan_info_connected", "1");
         DataManager::SetValue("wlan_info_ssid", ssid);
         DataManager::SetValue("wlan_info_ip", ip_addr);
+        property_set("sys.fox.wlan.ip", ip_addr.c_str());
 
         DataManager::SetValue("tw_wlan_connected", 1);
         DataManager::SetValue("wlan_connected_name", ssid);
@@ -933,6 +937,7 @@ bool Wlan::InfoLocked()
     DataManager::SetValue("wlan_info_connected", "0");
     DataManager::SetValue("wlan_info_ssid", "");
     DataManager::SetValue("wlan_info_ip", "");
+    property_set("sys.fox.wlan.ip", "");
     DataManager::SetValue("wlan_info_text", "");
 
     DataManager::SetValue("tw_wlan_connected", 0);
@@ -1670,6 +1675,30 @@ bool Wlan::BuildConnectedName() {
     return false;
 }
 
+// DHCP in recovery configures the kernel interface independently of the supplicant.
+static std::string GetIfaceAddress(const std::string& iface) {
+    ifreq request{};
+    if (iface.empty() || iface.size() >= sizeof(request.ifr_name))
+        return {};
+    memcpy(request.ifr_name, iface.c_str(), iface.size() + 1);
+
+    const int fd = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0);
+    if (fd < 0)
+        return {};
+
+    char ip[INET_ADDRSTRLEN];
+    std::string result;
+    if (ioctl(fd, SIOCGIFADDR, &request) == 0) {
+        const auto* addr = reinterpret_cast<const sockaddr_in*>(&request.ifr_addr);
+        if (addr->sin_addr.s_addr != INADDR_ANY &&
+            inet_ntop(AF_INET, &addr->sin_addr, ip, sizeof(ip))) {
+            result = ip;
+        }
+    }
+    close(fd);
+    return result;
+}
+
 bool Wlan::ParseSupplicantStatus(const std::string& status, std::string& wpa_state, std::string& ssid, std::string& ip_addr) {
     wpa_state.clear();
     ssid.clear();
@@ -1688,6 +1717,9 @@ bool Wlan::ParseSupplicantStatus(const std::string& status, std::string& wpa_sta
         else if (line.rfind("ip_address=", 0) == 0)
             ip_addr = line.substr(11);
     }
+
+    if (wpa_state == "COMPLETED" && ip_addr.empty())
+        ip_addr = GetIfaceAddress(GetIface());
 
     return !wpa_state.empty();
 }
