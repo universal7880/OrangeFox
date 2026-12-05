@@ -78,6 +78,14 @@ extern "C" {
 #include <linux/xattr.h>
 #endif
 #include <sparse_format.h>
+#ifdef TW_FLASH_RETROFIT_LOGICAL_IMAGES
+#include <android-base/file.h>
+#include <android-base/unique_fd.h>
+#include <linux/fs.h>
+#include <memory>
+#include <sys/ioctl.h>
+#include <sparse/sparse.h>
+#endif
 #include "progresstracking.hpp"
 
 #define CRYPT_FOOTER_OFFSET 0x4000
@@ -3551,6 +3559,103 @@ uint64_t TWPartition::Get_Max_FileSize() {
 		maxFileSize = 100000000L;
 	return maxFileSize - 1;
 }
+
+#ifdef TW_FLASH_RETROFIT_LOGICAL_IMAGES
+bool TWPartition::Can_Flash_Logical_Image() const {
+	return Is_Super && (Mount_Point == "/system" || Mount_Point == "/system_root" ||
+	                    Mount_Point == "/vendor");
+}
+
+struct LogicalImageWriter {
+	int fd;
+	uint64_t remaining;
+
+	static int Write(void* opaque, const void* data, size_t size) {
+		auto& writer = *static_cast<LogicalImageWriter*>(opaque);
+		if (size > writer.remaining)
+			return -EFBIG;
+		if (data) {
+			if (!android::base::WriteFully(writer.fd, data, size))
+				return -EIO;
+		} else if (lseek64(writer.fd, size, SEEK_CUR) < 0) {
+			return -EIO;
+		}
+		writer.remaining -= size;
+		return 0;
+	}
+};
+
+bool TWPartition::Flash_Logical_Image(const std::string& filename) {
+	android::base::unique_fd source(open(filename.c_str(), O_RDONLY | O_CLOEXEC));
+	struct stat info;
+	if (source < 0 || fstat(source, &info) < 0 || !S_ISREG(info.st_mode) || info.st_size <= 0) {
+		gui_err("Cannot open image file");
+		return false;
+	}
+
+	uint32_t magic = 0;
+	if (pread(source, &magic, sizeof(magic), 0) != sizeof(magic)) {
+		gui_err("Cannot read image header");
+		return false;
+	}
+	std::unique_ptr<sparse_file, decltype(&sparse_file_destroy)> sparse(nullptr,
+	                                                                 sparse_file_destroy);
+	int64_t image_size = info.st_size;
+	if (magic == SPARSE_HEADER_MAGIC) {
+		sparse.reset(sparse_file_import(source, true, true));
+		image_size = sparse ? sparse_file_len(sparse.get(), false, false) : -1;
+	}
+	if (image_size <= 0) {
+		gui_err("Invalid sparse image");
+		return false;
+	}
+
+	if (!UnMount(true) || Is_Mounted()) {
+		gui_err("Cannot flash a mounted logical partition");
+		return false;
+	}
+	android::base::unique_fd target(open(Actual_Block_Device.c_str(),
+	                                    O_WRONLY | O_EXCL | O_CLOEXEC));
+	const std::string mapper_path = "/dev/block/mapper/" +
+	    PartitionManager.Get_Bare_Partition_Name(Mount_Point);
+	struct stat mapped;
+	uint64_t partition_size = 0;
+	if (target < 0 || fstat(target, &info) < 0 || !S_ISBLK(info.st_mode) ||
+	    stat(mapper_path.c_str(), &mapped) < 0 || info.st_rdev != mapped.st_rdev ||
+	    ioctl(target, BLKGETSIZE64, &partition_size) < 0) {
+		gui_err("Cannot open logical partition for writing");
+		return false;
+	}
+	if (static_cast<uint64_t>(image_size) > partition_size) {
+		gui_err("Size of image is larger than target device");
+		return false;
+	}
+
+	gui_msg(Msg("flashing=Flashing {1}...")(Display_Name));
+	LogicalImageWriter writer{target.get(), static_cast<uint64_t>(image_size)};
+	if (sparse) {
+		if (sparse_file_callback(sparse.get(), false, false, LogicalImageWriter::Write, &writer) != 0) {
+			gui_err("Failed to write sparse image");
+			return false;
+		}
+	} else {
+		std::vector<char> buffer(1024 * 1024);
+		while (writer.remaining) {
+			const size_t count = std::min<uint64_t>(buffer.size(), writer.remaining);
+			if (!android::base::ReadFully(source, buffer.data(), count) ||
+			    LogicalImageWriter::Write(&writer, buffer.data(), count) != 0) {
+				gui_err("Failed to write image");
+				return false;
+			}
+		}
+	}
+	if (writer.remaining || fsync(target) < 0) {
+		gui_err("Failed to finish writing logical partition");
+		return false;
+	}
+	return true;
+}
+#endif
 
 bool TWPartition::Flash_Image(PartitionSettings *part_settings) {
 	string Restore_File_System, full_filename;

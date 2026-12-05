@@ -180,6 +180,10 @@ public:
 	bool Decrypt_FBE_DE();                                                    // If FBE is present, backup exclusions are set up and DE decrypt is attempted
 	std::string Get_Display_Name();                                           // Get the display name in the gui for the partition
 	bool Is_SlotSelect();                                                     // Return whether the partition is a slot partition or not
+#ifdef TW_FLASH_RETROFIT_LOGICAL_IMAGES
+	bool Can_Flash_Logical_Image() const;
+	bool Flash_Logical_Image(const std::string& filename);
+#endif
 	bool Get_Super_Status();						  // Returns true if partition is a super volume mounted partitions
 	string Get_Mount_Point();						  // Return Mount_Point or directory the current partition is mounted on
 	void Set_Can_Be_Backed_Up(bool val);					  // Update whether the partition can be backed up or not
