@@ -737,8 +737,13 @@ int Fox_Fifo::Cmd_Wlan(const Json::Value& args) {
 	if (sub == "info") {
 		if (!Wlan::Info())
 			return 1;
-		std::string info = read_text_file("/tmp/wlan/info.txt");
-		gui_print("%s\n", info.c_str());
+		const auto info = DataManager::GetStrValue("wlan_info_text");
+		if (!info.empty()) {
+			gui_print("%s\n", info.c_str());
+		} else {
+			const auto state = DataManager::GetStrValue("wlan_info_state");
+			gui_print("WLAN not connected (state: %s)\n", state.empty() ? "unknown" : state.c_str());
+		}
 		return 0;
 	}
 	if (sub == "test") {
