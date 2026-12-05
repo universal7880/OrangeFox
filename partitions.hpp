@@ -206,6 +206,9 @@ protected:
 	void Set_Block_Device(std::string block_device);			  // Allow super partition setup to change block device
 
 private:
+#ifdef TW_FLASH_RETROFIT_LOGICAL_IMAGES
+	bool Grow_Logical_Image_Target(const std::string& name, uint64_t old_size, uint64_t image_size);
+#endif
 	bool Process_Fstab_Line(const char *fstab_line, bool Display_Error, std::map<string, Flags_Map> *twrp_flags); // Processes a fstab line
 	void Set_FBE_Status();							  // Set FBE status of partition
 
