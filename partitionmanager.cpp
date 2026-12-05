@@ -49,6 +49,9 @@
 #include <android-base/file.h>
 #include <android-base/logging.h>
 #include <android-base/properties.h>
+#include <android-base/scopeguard.h>
+#include <android/binder_auto_utils.h>
+#include <android/binder_manager.h>
 #include <android-base/strings.h>
 #include <fstab/fstab.h>
 #include <fs_avb/fs_avb.h>
@@ -172,6 +175,89 @@ int TWPartitionManager::Set_Crypto_Type(const char* crypto_type) {
 	// Sleep for a bit so that services can start if needed
 	sleep(1);
 	return 0;
+}
+
+namespace {
+
+constexpr char kRecoveryCryptoInit[] = "/system/etc/init/universal7880-crypto.rc";
+constexpr char kRecoveryCryptoActive[] = "sys.fox.crypto.active";
+constexpr char kRecoveryCryptoDispatched[] = "sys.fox.crypto.dispatched";
+constexpr auto kRecoveryCryptoTimeout = std::chrono::seconds(8);
+
+bool WaitForCryptoBinder(const char* name) {
+	const auto deadline = std::chrono::steady_clock::now() + kRecoveryCryptoTimeout;
+	do {
+		ndk::SpAIBinder binder(AServiceManager_checkService(name));
+		if (binder.get())
+			return true;
+		usleep(100000);
+	} while (std::chrono::steady_clock::now() < deadline);
+	LOGERR("Recovery crypto service did not register: %s\n", name);
+	return false;
+}
+
+}  // namespace
+
+bool TWPartitionManager::Start_Recovery_Crypto(bool& unmount_vendor, bool for_ce) {
+	if (!TWFunc::Path_Exists(kRecoveryCryptoInit))
+		return true;
+
+	constexpr char patch_property[] = "ro.build.version.security_patch";
+	auto patch_level = TWFunc::System_Property_Get(patch_property);
+	if (patch_level.empty())
+		patch_level = TWFunc::System_Property_Get("ro.system.build.version.security_patch");
+	patch_level = android::base::Trim(patch_level);
+	if (patch_level.size() != 10 || patch_level[4] != '-' || patch_level[7] != '-' ||
+	    patch_level.substr(0, 4).find_first_not_of("0123456789") != std::string::npos ||
+	    patch_level.substr(5, 2).find_first_not_of("0123456789") != std::string::npos ||
+	    patch_level.substr(8, 2).find_first_not_of("0123456789") != std::string::npos) {
+		LOGERR("Cannot read the installed System security patch level for Keymaster\n");
+		return false;
+	}
+	if (android::base::GetProperty(patch_property, "") != patch_level)
+		TWFunc::Property_Override(patch_property, patch_level);
+	if (android::base::GetProperty(patch_property, "") != patch_level) {
+		LOGERR("Cannot apply the installed System security patch level for Keymaster\n");
+		return false;
+	}
+	LOGINFO("Recovery Keymaster OS security patch level: %s\n", patch_level.c_str());
+
+	const bool vendor_was_mounted = Is_Mounted_By_Path("/vendor");
+	if (!Mount_By_Path("/vendor", true))
+		return false;
+	unmount_vendor = !vendor_was_mounted;
+
+	if (android::base::SetProperty(kRecoveryCryptoActive, "true") &&
+	    android::base::WaitForProperty(kRecoveryCryptoDispatched, "true", kRecoveryCryptoTimeout) &&
+	    WaitForCryptoBinder("android.system.keystore2.IKeystoreService/default") &&
+	    (!for_ce || WaitForCryptoBinder("android.hardware.gatekeeper.IGatekeeper/default")))
+		return true;
+
+	LOGERR("Recovery crypto startup failed\n");
+	Stop_Recovery_Crypto(unmount_vendor);
+	return false;
+}
+
+void TWPartitionManager::Stop_Recovery_Crypto(bool unmount_vendor) {
+	using android::base::GetProperty;
+	using android::base::WaitForProperty;
+	if (!TWFunc::Path_Exists(kRecoveryCryptoInit))
+		return;
+
+	if (!android::base::SetProperty(kRecoveryCryptoActive, "false") ||
+	    !WaitForProperty(kRecoveryCryptoDispatched, "false", kRecoveryCryptoTimeout)) {
+		LOGERR("Init did not acknowledge recovery crypto shutdown\n");
+		return;
+	}
+	for (const char* state : {"init.svc.keystore2", "init.svc.recovery.gatekeeper",
+	                         "init.svc.recovery.keymaster", "init.svc.recovery.mobicore"}) {
+		if (!GetProperty(state, "").empty() && !WaitForProperty(state, "stopped", kRecoveryCryptoTimeout)) {
+			LOGERR("Recovery crypto service did not stop: %s\n", state);
+			return;
+		}
+	}
+	if (unmount_vendor)
+		UnMount_By_Path("/vendor", true);
 }
 
 void inline Reset_Prop_From_Partition(std::string prop, std::string def, TWPartition *ven, TWPartition *odm) {
@@ -2484,6 +2570,13 @@ int TWPartitionManager::Decrypt_Device(string Password, int user_id) {
 			LOGINFO("User %d does not require decryption\n", user_id);
 			return 0;
 		}
+
+		bool unmount_vendor = false;
+		if (!Start_Recovery_Crypto(unmount_vendor, true))
+			return -1;
+		auto stop_crypto = android::base::make_scope_guard([&] {
+			Stop_Recovery_Crypto(unmount_vendor);
+		});
 
 		int retry_count = 10;
 		while (!TWFunc::Path_Exists("/data/system/users/gatekeeper.password.key") && --retry_count)
