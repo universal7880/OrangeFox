@@ -195,6 +195,13 @@ ifneq ($(wildcard system/core/libsparse/Android.mk),)
 LOCAL_SHARED_LIBRARIES += libsparse
 endif
 
+ifeq ($(TW_FLASH_RETROFIT_LOGICAL_IMAGES),true)
+LOCAL_CFLAGS += -DTW_FLASH_RETROFIT_LOGICAL_IMAGES
+ifeq ($(filter libsparse,$(LOCAL_SHARED_LIBRARIES)),)
+LOCAL_SHARED_LIBRARIES += libsparse
+endif
+endif
+
 include $(LOCAL_PATH)/orangefox.mk
 
 ifeq ($(TW_OEM_BUILD),true)

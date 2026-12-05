@@ -3123,7 +3123,12 @@ void TWPartitionManager::Get_Partition_List(string ListType,
 		}
 	} else if (ListType == "flashimg") {
 		for (iter = Partitions.begin(); iter != Partitions.end(); iter++) {
-			if ((*iter)->Can_Flash_Img && (*iter)->Is_Present) {
+			bool can_flash = (*iter)->Can_Flash_Img;
+#ifdef TW_FLASH_RETROFIT_LOGICAL_IMAGES
+			can_flash = (*iter)->Mount_Point != "/super" &&
+			            (can_flash || (*iter)->Can_Flash_Logical_Image());
+#endif
+			if (can_flash && (*iter)->Is_Present) {
 				struct PartitionList part;
 				part.Display_Name = (*iter)->Backup_Display_Name;
 				part.Mount_Point = (*iter)->Backup_Path;
@@ -3513,6 +3518,22 @@ bool TWPartitionManager::Flash_Image(string& path, string& filename) {
 	DataManager::SetProgress(0.0);
 	if (flash_part) {
 		flash_part->Backup_FileName = filename;
+#ifdef TW_FLASH_RETROFIT_LOGICAL_IMAGES
+		if (flash_part->Mount_Point == "/super") {
+			gui_err("Select System or Vendor to flash a logical partition");
+			return false;
+		}
+		if (flash_part->Can_Flash_Logical_Image()) {
+#ifndef TW_EXCLUDE_APEX
+			if (Get_Bare_Partition_Name(flash_part->Mount_Point) == "system") {
+				twrpApex apex;
+				apex.Unmount();
+			}
+#endif
+			if (!flash_part->Flash_Logical_Image(full_filename))
+				return false;
+		} else
+#endif
 		if (!flash_part->Flash_Image(&part_settings))
 			return false;
 	} else {
