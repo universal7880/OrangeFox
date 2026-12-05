@@ -117,10 +117,10 @@ extern "C" {
 #include "gui/rapidxml.hpp"
 #ifdef TW_INCLUDE_FBE
 #include "Decrypt.h"
+#include "FsCrypt.h"
 #ifdef TW_INCLUDE_FBE_METADATA_DECRYPT
 	#ifdef USE_FSCRYPT
 	#include "cryptfs.h"
-	#include "fscrypt-common.h"	
 	#include "MetadataCrypt.h"
 	#endif
 #endif
@@ -1142,6 +1142,79 @@ int TWPartitionManager::UnMount_By_Path(string Path, bool Display_Error, int fla
 	}
 	return false;
 }
+
+bool TWPartitionManager::Mount_From_GUI(const std::string& path) {
+	if (!Mount_By_Path(path, true))
+		return false;
+#ifdef TW_INCLUDE_FBE
+	auto* data = Find_Partition_By_Path(path);
+	if (data && data->Mount_Point == "/data" && fbe_data_was_unmounted) {
+		if (!Prepare_Remounted_FBE_Data(*data))
+			return true;  // The filesystem is mounted, but its keys are unavailable.
+		if (!DataManager::GetIntValue("tw_crypto_pwtype_0")) {
+			if (Decrypt_Device("!") == 0)
+				DataManager::SetValue(TW_IS_ENCRYPTED, 0);
+			return true;
+		}
+		DataManager::SetValue("of_decrypt_from_menu", "3");
+		DataManager::SetValue("tw_crypto_user_id", "0");
+		DataManager::SetValue(TW_CRYPTO_PASSWORD, "");
+		DataManager::SetValue("tw_password_fail", 0);
+		gui_changePage("decrypt");
+		return true;
+	}
+#endif
+	Add_MTP_Storage(path);
+	return true;
+}
+
+bool TWPartitionManager::UnMount_From_GUI(const std::string& path) {
+#ifdef TW_INCLUDE_FBE
+	auto* data = Find_Partition_By_Path(path);
+	const bool relock = data && data->Mount_Point == "/data" && data->Is_FBE && data->Is_Mounted();
+#endif
+	if (!UnMount_By_Path(path, true))
+		return false;
+#ifdef TW_INCLUDE_FBE
+	if (relock) {
+		fbe_data_needs_de = true;
+		fbe_data_was_unmounted = true;
+		data->Is_Decrypted = false;
+		data->Symlink_Path.clear();
+		for (const auto& user : Users_List)
+			property_set(("twrp.user." + user.userId + ".decrypt").c_str(), "0");
+		Users_List.clear();
+		DataManager::SetValue(TW_IS_ENCRYPTED, 1);
+		DataManager::SetValue(TW_IS_DECRYPTED, 0);
+		DataManager::SetValue(TW_CRYPTO_PASSWORD, "");
+		DataManager::SetValue("data_decrypted", 0);
+		DataManager::SetValue("tw_all_users_decrypted", 0);
+		property_set("twrp.decrypt.done", "false");
+		property_set("twrp.all.users.decrypted", "false");
+	}
+#endif
+	return true;
+}
+
+#ifdef TW_INCLUDE_FBE
+bool TWPartitionManager::Prepare_Remounted_FBE_Data(TWPartition& data) {
+	if (!fbe_data_needs_de)
+		return true;
+
+	// Vold also caches CE policies in this process. The previous filesystem
+	// mount is gone, so an absent kernel key is expected when clearing its entry.
+	for (const int user : fscrypt_get_unlocked_users())
+		fscrypt_lock_ce_storage(user);
+
+	if (!data.Decrypt_FBE_DE()) {
+		DataManager::SetValue(TW_IS_FBE, 1);
+		gui_err("Could not reload FBE keys after mounting Data");
+		return false;
+	}
+	fbe_data_needs_de = false;
+	return true;
+}
+#endif
 
 int TWPartitionManager::Is_Mounted_By_Path(string Path) {
 	if (Is_NAS_Path(Path)) {
@@ -2470,6 +2543,12 @@ void TWPartitionManager::Post_Decrypt(const string& Block_Device) {
 		           !dat->Bind_Mount(false)) {
 			LOGERR("Unable to bind mount /sdcard to %s\n", dat->Storage_Path.c_str());
 		}
+#ifdef TW_INCLUDE_FBE
+		if (fbe_data_was_unmounted) {
+			fbe_data_was_unmounted = false;
+			Add_MTP_Storage("/data");
+		}
+#endif
 	} else
 		LOGERR("Unable to locate data partition.\n");
 }
@@ -2601,6 +2680,9 @@ int TWPartitionManager::Decrypt_Device(string Password, int user_id) {
     {
 #ifdef TW_INCLUDE_FBE
 		if (!Mount_By_Path("/data", true)) // /data has to be mounted for FBE
+			return -1;
+		auto* data = Find_Partition_By_Path("/data");
+		if (!data || !Prepare_Remounted_FBE_Data(*data))
 			return -1;
 
 		bool user_need_decrypt = false;

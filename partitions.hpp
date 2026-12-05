@@ -367,6 +367,8 @@ public:
 	void Output_Partition(TWPartition* Part);                                 // Outputs partition details to the log
 	int Mount_By_Path(string Path, bool Display_Error);                       // Mounts partition based on path (e.g. /system)
 	int UnMount_By_Path(string Path, bool Display_Error, int flags = 0);      // Unmounts partition based on path
+	bool Mount_From_GUI(const std::string& path);
+	bool UnMount_From_GUI(const std::string& path);
 	int Is_Mounted_By_Path(string Path);                                      // Checks if partition is mounted based on path
 	int Mount_Current_Storage(bool Display_Error);                            // Mounts the current storage location
 	int Mount_Settings_Storage(bool Display_Error);                           // Mounts the settings file storage location (usually internal)
@@ -503,6 +505,11 @@ private:
 	std::vector<TWPartition*> Partitions;                                     // Vector list of all partitions
 	string Active_Slot_Display;                                               // Current Active Slot (A or B) for display purposes
 	std::vector<users_struct> Users_List;                                     // List of FBE users
+#ifdef TW_INCLUDE_FBE
+	bool Prepare_Remounted_FBE_Data(TWPartition& data);
+	bool fbe_data_needs_de = false;
+	bool fbe_data_was_unmounted = false;
+#endif
 	std::vector<std::string> Super_Partition_List;                            // Display value for super partitions
 };
 

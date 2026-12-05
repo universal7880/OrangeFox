@@ -312,13 +312,12 @@ void GUIPartitionList::NotifySelect(size_t item_selected)
 		int listSize = mList.size();
 		if (ListType == "mount") {
 			if (!mList.at(item_selected).selected) {
-				if (PartitionManager.Mount_By_Path(mList.at(item_selected).Mount_Point, true)) {
+				if (PartitionManager.Mount_From_GUI(mList.at(item_selected).Mount_Point)) {
 					mList.at(item_selected).selected = 1;
-					PartitionManager.Add_MTP_Storage(mList.at(item_selected).Mount_Point);
 					mUpdate = 1;
 				}
 			} else {
-				if (PartitionManager.UnMount_By_Path(mList.at(item_selected).Mount_Point, true)) {
+				if (PartitionManager.UnMount_From_GUI(mList.at(item_selected).Mount_Point)) {
 					mList.at(item_selected).selected = 0;
 					mUpdate = 1;
 				}

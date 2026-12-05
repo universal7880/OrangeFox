@@ -393,6 +393,11 @@
 
 		<page name="decrypt_redirect">
 			<action>
+				<condition var1="of_decrypt_from_menu" var2="3"/>
+				<action function="set">of_decrypt_from_menu=0</action>
+				<action function="page">mount</action>
+			</action>
+			<action>
 				<condition var1="of_decrypt_from_menu" var2="1"/>
 				<action function="page">advanced</action>
 			</action>

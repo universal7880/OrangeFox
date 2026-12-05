@@ -38,6 +38,7 @@
 #include <sstream>
 #include <android-base/logging.h>
 #include <android-base/properties.h>
+#include <fstab/fstab.h>
 #include <libsnapshot/snapshot.h>
 
 #include "cutils/properties.h"
@@ -1622,9 +1623,21 @@ bool TWPartition::Find_Partition_Size(void) {
 	return false;
 }
 
+static bool HasExactMount(const android::fs_mgr::Fstab& mounts, const std::string& path) {
+	return std::any_of(mounts.begin(), mounts.end(), [&](const auto& mount) {
+		return mount.mount_point == path;
+	});
+}
+
 bool TWPartition::Is_Mounted(void) {
 	if (!Can_Be_Mounted)
 		return false;
+
+	if (Is_FBE && Mount_Point == "/data") {
+		android::fs_mgr::Fstab mounts;
+		if (android::fs_mgr::ReadFstabFromProcMounts(&mounts))
+			return HasExactMount(mounts, Mount_Point);
+	}
 
 	struct stat st1, st2;
 	string test_path;
@@ -1856,6 +1869,67 @@ bool TWPartition::UnMount(bool Display_Error, int flags) {
 
 		if (Is_Storage && MTP_Storage_ID > 0)
 			PartitionManager.Remove_MTP_Storage(MTP_Storage_ID);
+
+		if (Is_FBE && Mount_Point == "/data") {
+			// Check the full kernel mount list. The legacy scanner can truncate it.
+			android::fs_mgr::Fstab mounts;
+			if (!android::fs_mgr::ReadFstabFromProcMounts(&mounts)) {
+				LOGERR("Cannot read the mount table before unmounting FBE Data\n");
+				if (Is_Storage && MTP_Storage_ID > 0 && Is_Decrypted)
+					PartitionManager.Add_MTP_Storage(MTP_Storage_ID);
+				return false;
+			}
+
+			auto unmount = [](const auto& path, bool& removed) {
+				removed = umount2(path.c_str(), 0) == 0;
+				if (removed)
+					return true;
+				const int error = errno;
+				if (error == EINVAL) {
+					android::fs_mgr::Fstab current;
+					if (android::fs_mgr::ReadFstabFromProcMounts(&current) &&
+					    !HasExactMount(current, path))
+						return true;
+				}
+				errno = error;
+				return false;
+			};
+
+			const bool has_alias = HasExactMount(mounts, Symlink_Mount_Point);
+			const std::string user0_path = "/data/user/0";
+			constexpr char user0_source[] = "/data/data";
+			struct stat user0, source;
+			const bool has_user0_bind = HasExactMount(mounts, user0_path) &&
+			    stat(user0_path.c_str(), &user0) == 0 && stat(user0_source, &source) == 0 &&
+			    user0.st_dev == source.st_dev && user0.st_ino == source.st_ino;
+			bool alias_removed = false;
+			bool user0_removed = false;
+			if ((!has_alias || unmount(Symlink_Mount_Point, alias_removed)) &&
+			    (!has_user0_bind || unmount(user0_path, user0_removed))) {
+				// MTP drops open storage handles asynchronously.
+				for (int attempt = 0; attempt < 5; ++attempt) {
+					bool data_removed = false;
+					if (unmount(Mount_Point, data_removed))
+						return true;
+					if (errno != EBUSY || attempt == 4)
+						break;
+					usleep(100000);
+				}
+			}
+
+			const int error = errno;
+			if (user0_removed && mount(user0_source, user0_path.c_str(), nullptr, MS_BIND, nullptr) != 0)
+				LOGERR("Unable to restore the FBE bind mount at %s\n", user0_path.c_str());
+			if (alias_removed)
+				Bind_Mount(false);
+			if (Is_Storage && MTP_Storage_ID > 0 && Is_Decrypted)
+				PartitionManager.Add_MTP_Storage(MTP_Storage_ID);
+			if (Display_Error)
+				gui_msg(Msg(msg::kError, "fail_unmount=Failed to unmount '{1}' ({2})")(Mount_Point)(strerror(error)));
+			else
+				LOGINFO("Unable to unmount '%s': %s\n", Mount_Point.c_str(), strerror(error));
+			return false;
+		}
 
 		if (!Symlink_Mount_Point.empty())
 			umount2(Symlink_Mount_Point.c_str(), flags);
