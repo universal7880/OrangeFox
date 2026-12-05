@@ -2220,6 +2220,12 @@ bool TWPartition::Resize() {
 }
 
 bool TWPartition::Backup(PartitionSettings *part_settings, pid_t *tar_fork_pid) {
+#ifdef TW_FLASH_RETROFIT_LOGICAL_IMAGES
+	if (Can_Backup_Logical_Image()) {
+		Backup_FileName = Backup_Name + ".emmc.win";
+		return PartitionManager.Copy_Logical_Image(part_settings);
+	}
+#endif
 	if (Backup_Method == BM_FILES)
 		return Backup_Tar(part_settings, tar_fork_pid);
 	else if (Backup_Method == BM_DD)
@@ -2234,6 +2240,8 @@ bool TWPartition::Restore(PartitionSettings *part_settings) {
 #ifdef TW_FLASH_RETROFIT_LOGICAL_IMAGES
 	if (Mount_Point == "/super")
 		return PartitionManager.Copy_Retrofit_Super(part_settings);
+	if (Can_Backup_Logical_Image())
+		return PartitionManager.Copy_Logical_Image(part_settings);
 #endif
   	if (DataManager::GetIntValue(FOX_RUN_SURVIVAL_BACKUP) != 1) {
 	    TWFunc::GUI_Operation_Text(TW_RESTORE_TEXT, Display_Name, gui_parse_text("{@restoring_hdr}"));
@@ -3160,9 +3168,9 @@ bool TWPartition::Backup_Dump_Image(PartitionSettings *part_settings) {
 
 unsigned long long TWPartition::Get_Restore_Size(PartitionSettings *part_settings) {
 #ifdef TW_FLASH_RETROFIT_LOGICAL_IMAGES
-	if (Mount_Point == "/super") {
+	if (Mount_Point == "/super" || Can_Backup_Logical_Image()) {
 		const auto path = part_settings->Backup_Folder + "/" + Backup_FileName;
-		Restore_Size = PartitionManager.Get_Retrofit_Super_Restore_Size(path);
+		Restore_Size = PartitionManager.Get_Raw_Image_Restore_Size(path, Can_Backup_Logical_Image());
 		return Restore_Size;
 	}
 #endif
@@ -3322,6 +3330,16 @@ bool TWPartition::Update_Size(bool Display_Error) {
 		Free = 0;
 		Can_Be_Backed_Up = Backup_Size != 0;
 		return Can_Be_Backed_Up;
+	}
+	if (Can_Backup_Logical_Image()) {
+		uint64_t image_size = 0;
+		auto device = Open_Logical_Image(O_RDONLY, &image_size);
+		Backup_Size = image_size;
+		Is_Present = device >= 0;
+		if (!Is_Present)
+			return false;
+		Size = image_size;
+		return true;
 	}
 #endif
 	bool ret = false, Was_Already_Mounted = false, ro = false;
@@ -3603,10 +3621,23 @@ bool TWPartition::Can_Flash_Logical_Image() const {
 	return Is_Super && Mount_Point != "/" && Mount_Point != "/super";
 }
 
+bool TWPartition::Can_Backup_Logical_Image() const {
+	return Is_Super && (Mount_Point == "/system_root" || Mount_Point == "/system" ||
+	                    Mount_Point == "/vendor");
+}
+
+std::string TWPartition::Logical_Image_Name() const {
+	auto name = PartitionManager.Get_Bare_Partition_Name(Mount_Point);
+#ifdef AB_OTA_UPDATER
+	name += PartitionManager.Get_Active_Slot_Suffix();
+#endif
+	return name;
+}
+
 static android::base::unique_fd OpenLogicalImageTarget(const std::string& device,
                                                       const std::string& mapper_path,
                                                       int mode, uint64_t* size) {
-	android::base::unique_fd fd(open(device.c_str(), mode | O_EXCL | O_CLOEXEC));
+	android::base::unique_fd fd(open(device.c_str(), mode | O_CLOEXEC));
 	struct stat block, mapped;
 	if (fd < 0 || fstat(fd, &block) < 0 || !S_ISBLK(block.st_mode) ||
 	    stat(mapper_path.c_str(), &mapped) < 0 || !S_ISBLK(mapped.st_mode) ||
@@ -3615,7 +3646,12 @@ static android::base::unique_fd OpenLogicalImageTarget(const std::string& device
 	return fd;
 }
 
-bool TWPartition::Grow_Logical_Image_Target(const std::string& name, uint64_t old_size,
+android::base::unique_fd TWPartition::Open_Logical_Image(int flags, uint64_t* size) const {
+	return OpenLogicalImageTarget(Actual_Block_Device, "/dev/block/mapper/" + Logical_Image_Name(),
+	                              flags, size);
+}
+
+android::base::unique_fd TWPartition::Grow_Logical_Image_Target(const std::string& name, uint64_t old_size,
                                            uint64_t image_size) {
 	using namespace android::fs_mgr;
 	auto& dm = android::dm::DeviceMapper::Instance();
@@ -3623,7 +3659,7 @@ bool TWPartition::Grow_Logical_Image_Target(const std::string& name, uint64_t ol
 	// On slotless retrofit devices the active table is in metadata slot 0.
 	if (!fs_mgr_get_slot_suffix().empty()) {
 		gui_err("Automatic logical partition resize requires a slotless device");
-		return false;
+		return {};
 	}
 	const std::string super = PartitionManager.Get_Super_Partition();
 	constexpr uint32_t slot = 0;
@@ -3638,19 +3674,19 @@ bool TWPartition::Grow_Logical_Image_Target(const std::string& name, uint64_t ol
 		    return android::dm::DeviceMapper::GetTargetType(target.spec) != "linear";
 	    })) {
 		gui_err("Cannot verify the logical partition for resize");
-		return false;
+		return {};
 	}
 
 	auto builder = MetadataBuilder::New(*original);
 	auto* partition = builder ? builder->FindPartition(name) : nullptr;
 	if (!partition || !builder->ResizePartition(partition, image_size)) {
 		gui_err("Not enough free space in super or the logical partition group");
-		return false;
+		return {};
 	}
 	auto resized = builder->Export();
 	if (!resized) {
 		gui_err("Cannot prepare resized logical partition metadata");
-		return false;
+		return {};
 	}
 
 	const std::string mapper_path = "/dev/block/mapper/" + name;
@@ -3661,15 +3697,23 @@ bool TWPartition::Grow_Logical_Image_Target(const std::string& name, uint64_t ol
 	int was_read_only = 0;
 	{
 		uint64_t current_size = 0;
-		auto fd = OpenLogicalImageTarget(Actual_Block_Device, mapper_path, O_RDONLY, &current_size);
+		auto fd = OpenLogicalImageTarget(Actual_Block_Device, mapper_path, O_RDONLY | O_EXCL, &current_size);
 		if (fd < 0 || current_size != old_size || ioctl(fd, BLKROGET, &was_read_only) < 0) {
 			gui_err("Logical partition changed before resize");
-			return false;
+			return {};
 		}
 	}
 	if (!DestroyLogicalPartition(name)) {
 		gui_err("Cannot unmap logical partition for resize");
-		return false;
+		if (dm.GetState(name) == android::dm::DmDeviceState::INVALID) {
+			Set_Block_Device(mapper_path);
+			params.metadata = original.get();
+			params.force_writable = !was_read_only;
+			std::string path;
+			if (!CreateLogicalPartition(params, &path))
+				gui_err("Could not remap the original logical partition");
+		}
+		return {};
 	}
 	Set_Block_Device(mapper_path);
 
@@ -3678,25 +3722,48 @@ bool TWPartition::Grow_Logical_Image_Target(const std::string& name, uint64_t ol
 	params.force_writable = true;
 	if (UpdatePartitionTable(super, *resized, slot) && CreateLogicalPartition(params, &path)) {
 		uint64_t size = 0;
-		auto fd = OpenLogicalImageTarget(path, mapper_path, O_WRONLY, &size);
+		auto fd = OpenLogicalImageTarget(path, mapper_path, O_WRONLY | O_EXCL, &size);
 		if (fd >= 0 && size >= image_size)
-			return true;
+			return fd;
 	}
 
 	gui_err("Could not resize and remap the logical partition");
 	if (dm.GetState(name) != android::dm::DmDeviceState::INVALID && !DestroyLogicalPartition(name)) {
 		gui_err("Could not unmap the resized partition for rollback");
-		return false;
+		return {};
 	}
 	if (!UpdatePartitionTable(super, *original, slot)) {
 		gui_err("Could not restore original logical partition metadata");
-		return false;
+		return {};
 	}
 	params.metadata = original.get();
 	params.force_writable = !was_read_only;
 	if (!CreateLogicalPartition(params, &path))
 		gui_err("Could not remap the original logical partition");
-	return false;
+	return {};
+}
+
+android::base::unique_fd TWPartition::Open_Logical_Image_For_Write(uint64_t image_size) {
+	if (!UnMount(true) || Is_Mounted()) {
+		gui_err("Cannot flash a mounted logical partition");
+		return {};
+	}
+	uint64_t size = 0;
+	auto probe = Open_Logical_Image(O_RDONLY | O_EXCL, &size);
+	if (probe < 0) {
+		gui_err("Cannot open logical partition");
+		return {};
+	}
+	probe.reset();
+	if (image_size > size)
+		return Grow_Logical_Image_Target(Logical_Image_Name(), size, image_size);
+
+	auto target = Open_Logical_Image(O_WRONLY | O_EXCL, &size);
+	if (target < 0 || size < image_size) {
+		gui_err("Cannot open logical partition for writing at the required size");
+		return {};
+	}
+	return target;
 }
 
 struct LogicalImageWriter {
@@ -3743,31 +3810,10 @@ bool TWPartition::Flash_Logical_Image(const std::string& filename) {
 		return false;
 	}
 
-	if (!UnMount(true) || Is_Mounted()) {
-		gui_err("Cannot flash a mounted logical partition");
-		return false;
-	}
-	std::string name = PartitionManager.Get_Bare_Partition_Name(Mount_Point);
-#ifdef AB_OTA_UPDATER
-	name += PartitionManager.Get_Active_Slot_Suffix();
-#endif
-	const std::string mapper_path = "/dev/block/mapper/" + name;
-	uint64_t partition_size = 0;
-	auto target = OpenLogicalImageTarget(Actual_Block_Device, mapper_path, O_RDONLY, &partition_size);
-	if (target < 0) {
-		gui_err("Cannot open logical partition");
-		return false;
-	}
-	target.reset();
 	const auto bytes = static_cast<uint64_t>(image_size);
-	if (bytes > partition_size && !Grow_Logical_Image_Target(name, partition_size, bytes))
+	auto target = Open_Logical_Image_For_Write(bytes);
+	if (target < 0)
 		return false;
-
-	target = OpenLogicalImageTarget(Actual_Block_Device, mapper_path, O_WRONLY, &partition_size);
-	if (target < 0 || bytes > partition_size) {
-		gui_err("Cannot open logical partition for writing at the required size");
-		return false;
-	}
 
 	gui_msg(Msg("flashing=Flashing {1}...")(Display_Name));
 	LogicalImageWriter writer{target.get(), bytes};

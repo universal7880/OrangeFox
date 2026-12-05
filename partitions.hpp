@@ -22,6 +22,9 @@
 #ifndef __TWRP_Partition_Manager
 #define __TWRP_Partition_Manager
 
+#ifdef TW_FLASH_RETROFIT_LOGICAL_IMAGES
+#include <android-base/unique_fd.h>
+#endif
 #include <map>
 #include <vector>
 #include <string>
@@ -182,6 +185,7 @@ public:
 	bool Is_SlotSelect();                                                     // Return whether the partition is a slot partition or not
 #ifdef TW_FLASH_RETROFIT_LOGICAL_IMAGES
 	bool Can_Flash_Logical_Image() const;
+	bool Can_Backup_Logical_Image() const;
 	bool Flash_Logical_Image(const std::string& filename);
 #endif
 	bool Get_Super_Status();						  // Returns true if partition is a super volume mounted partitions
@@ -207,7 +211,11 @@ protected:
 
 private:
 #ifdef TW_FLASH_RETROFIT_LOGICAL_IMAGES
-	bool Grow_Logical_Image_Target(const std::string& name, uint64_t old_size, uint64_t image_size);
+	std::string Logical_Image_Name() const;
+	android::base::unique_fd Open_Logical_Image(int flags, uint64_t* size) const;
+	android::base::unique_fd Open_Logical_Image_For_Write(uint64_t image_size);
+	android::base::unique_fd Grow_Logical_Image_Target(const std::string& name, uint64_t old_size,
+	                                                  uint64_t image_size);
 #endif
 	bool Process_Fstab_Line(const char *fstab_line, bool Display_Error, std::map<string, Flags_Map> *twrp_flags); // Processes a fstab line
 	void Set_FBE_Status();							  // Set FBE status of partition
@@ -381,7 +389,8 @@ public:
 #ifdef TW_FLASH_RETROFIT_LOGICAL_IMAGES
 	bool Copy_Retrofit_Super(PartitionSettings* settings);
 	uint64_t Get_Retrofit_Super_Size();
-	uint64_t Get_Retrofit_Super_Restore_Size(const std::string& path);
+	uint64_t Get_Raw_Image_Restore_Size(const std::string& path, bool logical);
+	bool Copy_Logical_Image(PartitionSettings* settings);
 #endif
 	bool Recreate_Logs_Dir();                                                 // Recreate TWRP_AB_LOGS_DIR after wipe
 	std::vector<users_struct>* Get_Users_List();                              // Returns pointer to list of users
