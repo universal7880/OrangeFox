@@ -1328,6 +1328,8 @@ void TWPartition::Setup_Data_Media() {
 			Make_Dir("/sdcard", false);
 			Symlink_Mount_Point = "/sdcard";
 		}
+		// Unmounting an active FBE filesystem drops its installed fscrypt keys.
+		const bool keep_mounted = Is_FBE && Is_Mounted();
 		#ifdef OF_FIX_DECRYPTION_ON_DATA_MEDIA
 		if (Mount(false) && TWFunc::Path_Exists(Mount_Point + "/media/0")) {
 		#else
@@ -1337,7 +1339,8 @@ void TWPartition::Setup_Data_Media() {
 			Storage_Path = Mount_Point + "/media/0";
 			Symlink_Path = Storage_Path;
 			DataManager::SetValue(TW_INTERNAL_PATH, Mount_Point + "/media/0");
-			UnMount(true);
+			if (!keep_mounted)
+				UnMount(true);
 		}
 		DataManager::SetValue("tw_has_internal", 1);
 		DataManager::SetValue("tw_has_data_media", 1);
