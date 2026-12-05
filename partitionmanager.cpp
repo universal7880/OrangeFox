@@ -60,6 +60,10 @@
 #include <liblp/liblp.h>
 #include <libgsi/libgsi.h>
 #include <liblp/builder.h>
+#ifdef TW_FLASH_RETROFIT_LOGICAL_IMAGES
+#include <libdm/dm.h>
+#include <sys/sysmacros.h>
+#endif
 #include <libsnapshot/snapshot.h>
 #include "variables.h"
 #include "twcommon.h"
@@ -4804,17 +4808,16 @@ bool TWPartitionManager::Prepare_Super_Volume(TWPartition* twrpPart) {
 		usleep(100);
 	}
 
+#ifdef TW_FLASH_RETROFIT_LOGICAL_IMAGES
+	// Keep recovery's paths valid if the kernel assigns a new dm number.
+	fstabEntry.blk_device = "/dev/block/mapper/" + blk_device_partition;
+#endif
 	twrpPart->Set_Block_Device(fstabEntry.blk_device);
 	twrpPart->Update_Size(true);
 	twrpPart->Set_Can_Be_Backed_Up(false);
 	twrpPart->Set_Can_Be_Wiped(false);
 
-#ifdef TW_FLASH_RETROFIT_LOGICAL_IMAGES
-	// Keep recovery's by-name aliases valid if the kernel assigns a new dm number.
-	TWFunc::Mapper_to_BootDevice("/dev/block/mapper/" + blk_device_partition, bare_partition_name);
-#else
 	TWFunc::Mapper_to_BootDevice(fstabEntry.blk_device, bare_partition_name);
-#endif
 	property_set("twrp.super.symlinks_created", "true");
 
     return true;
@@ -4847,6 +4850,305 @@ void TWPartitionManager::Setup_Super_Devices() {
 	std::string superPart = Get_Super_Partition();
 	android::fs_mgr::CreateLogicalPartitions(superPart);
 }
+
+#ifdef TW_FLASH_RETROFIT_LOGICAL_IMAGES
+namespace {
+
+class OpenSuperImage : public android::fs_mgr::PartitionOpener {
+public:
+	explicit OpenSuperImage(int fd) : fd_(fd) {}
+
+	android::base::unique_fd Open(const std::string&, int) const override {
+		return android::base::unique_fd(fcntl(fd_, F_DUPFD_CLOEXEC, 0));
+	}
+
+private:
+	int fd_;
+};
+
+bool IsSingleDeviceSuper(const android::fs_mgr::LpMetadata& metadata,
+                        const std::string& physical_name, uint64_t size) {
+	using namespace android::fs_mgr;
+	if (metadata.block_devices.size() != 1 ||
+	    GetBlockDevicePartitionName(metadata.block_devices.front()) != physical_name ||
+	    metadata.block_devices.front().size != size ||
+	    (metadata.block_devices.front().flags & LP_BLOCK_DEVICE_SLOT_SUFFIXED) ||
+	    (metadata.header.flags & LP_HEADER_FLAG_VIRTUAL_AB_DEVICE))
+		return false;
+
+	const auto& device = metadata.block_devices.front();
+	std::vector<std::pair<uint64_t, uint64_t>> ranges;
+	for (const auto& extent : metadata.extents) {
+		if (extent.target_type != LP_TARGET_TYPE_LINEAR || extent.target_source != 0 ||
+		    !extent.num_sectors || extent.target_data < device.first_logical_sector ||
+		    extent.target_data > size / LP_SECTOR_SIZE ||
+		    extent.num_sectors > size / LP_SECTOR_SIZE - extent.target_data)
+			return false;
+		ranges.emplace_back(extent.target_data, extent.target_data + extent.num_sectors);
+	}
+	std::sort(ranges.begin(), ranges.end());
+	for (size_t i = 1; i < ranges.size(); ++i) {
+		if (ranges[i].first < ranges[i - 1].second)
+			return false;
+	}
+	auto builder = MetadataBuilder::New(metadata);
+	return builder && builder->Export() != nullptr;
+}
+
+bool SameSuperMetadata(const android::fs_mgr::LpMetadata& a,
+                       const android::fs_mgr::LpMetadata& b) {
+	return memcmp(a.geometry.checksum, b.geometry.checksum, sizeof(a.geometry.checksum)) == 0 &&
+	       memcmp(a.header.header_checksum, b.header.header_checksum,
+	              sizeof(a.header.header_checksum)) == 0 &&
+	       memcmp(a.header.tables_checksum, b.header.tables_checksum,
+	              sizeof(a.header.tables_checksum)) == 0;
+}
+
+}  // namespace
+
+bool TWPartitionManager::Copy_Retrofit_Super(PartitionSettings* settings) {
+	using namespace android::fs_mgr;
+	using android::base::unique_fd;
+	using android::dm::DeviceMapper;
+	using android::dm::DmDeviceState;
+
+	const bool restore = settings->PM_Method == PM_RESTORE;
+	const std::string super = Get_Super_Partition();
+	const std::string physical_name = super.substr(super.find_last_of('/') + 1);
+	const std::string image_path = settings->Backup_Folder + "/" + settings->Part->Backup_FileName;
+	constexpr uint32_t slot = 0;
+	if (settings->adbbackup || !fs_mgr_get_slot_suffix().empty() ||
+	    settings->Part->Backup_FileName != "super.emmc.win") {
+		gui_err("Super backup and restore require a local raw image on a slotless device");
+		return false;
+	}
+
+	unique_fd probe(open(super.c_str(), O_RDONLY | O_CLOEXEC));
+	struct stat physical;
+	uint64_t size = 0;
+	if (probe < 0 || fstat(probe, &physical) < 0 || !S_ISBLK(physical.st_mode) ||
+	    ioctl(probe, BLKGETSIZE64, &size) < 0 || !size) {
+		gui_err("Cannot identify the physical Super device");
+		return false;
+	}
+	auto previous = ReadMetadata(OpenSuperImage(probe.get()), super, slot);
+	if ((!previous && !restore) ||
+	    (previous && !IsSingleDeviceSuper(*previous, physical_name, size))) {
+		gui_err("Cannot verify the current single-device Super layout");
+		return false;
+	}
+
+	unique_fd image;
+	std::unique_ptr<LpMetadata> incoming;
+	if (restore) {
+		image.reset(open(image_path.c_str(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW));
+		struct stat info;
+		if (image < 0 || fstat(image, &info) < 0 || !S_ISREG(info.st_mode) ||
+		    info.st_size < 0 || static_cast<uint64_t>(info.st_size) != size) {
+			gui_err("Super backup must match the physical partition size");
+			return false;
+		}
+		incoming = ReadMetadata(OpenSuperImage(image.get()), super, slot);
+		if (!incoming || !IsSingleDeviceSuper(*incoming, physical_name, size)) {
+			gui_err("Super backup has incompatible LP metadata");
+			return false;
+		}
+	}
+
+	auto& dm = DeviceMapper::Instance();
+	const std::string block_id = std::to_string(major(physical.st_rdev)) + ":" +
+	                             std::to_string(minor(physical.st_rdev));
+	std::vector<std::pair<std::string, bool>> mapped;
+	const std::vector<LpMetadataPartition> no_partitions;
+	// A retry after a partial write can have no readable LP table. In that case
+	// the exclusive physical open below must succeed without deleting any mappings.
+	for (const auto& partition : previous ? previous->partitions : no_partitions) {
+		const auto name = GetPartitionName(partition);
+		if (dm.GetState(name) == DmDeviceState::INVALID)
+			continue;
+		std::vector<DeviceMapper::TargetInfo> table;
+		std::string path;
+		int readonly = 0;
+		if (!dm.GetTableInfo(name, &table) || table.empty() ||
+		    std::any_of(table.begin(), table.end(), [&](const auto& target) {
+			    return DeviceMapper::GetTargetType(target.spec) != "linear" ||
+			           !android::base::StartsWith(target.data, block_id + " ");
+		    }) || !dm.GetDmDevicePathByName(name, &path)) {
+			gui_msg(Msg(msg::kError, "Cannot verify the active mapping for {1}")(name));
+			return false;
+		}
+		unique_fd logical(open(path.c_str(), O_RDONLY | O_CLOEXEC));
+		if (logical < 0 || ioctl(logical, BLKROGET, &readonly) < 0) {
+			gui_msg(Msg(msg::kError, "Cannot inspect the active mapping for {1}")(name));
+			return false;
+		}
+		mapped.emplace_back(name, !readonly);
+	}
+
+	if (restore) {
+		for (const auto& partition : incoming->partitions) {
+			const auto name = GetPartitionName(partition);
+			if (partition.num_extents && !(partition.attributes & LP_PARTITION_ATTR_DISABLED) &&
+			    dm.GetState(name) != DmDeviceState::INVALID &&
+			    std::none_of(mapped.begin(), mapped.end(), [&](const auto& item) {
+				    return item.first == name;
+			    })) {
+				gui_msg(Msg(msg::kError, "Super backup conflicts with an existing mapping for {1}")(name));
+				return false;
+			}
+		}
+	}
+
+#ifndef TW_EXCLUDE_APEX
+	twrpApex apex;
+	apex.Unmount();
+#endif
+	for (auto* part : Partitions) {
+		if (part->Is_Super && (!part->UnMount(true) || part->Is_Mounted())) {
+			gui_err("Super operation stopped because a logical partition is still mounted");
+			return false;
+		}
+	}
+
+	auto map_partition = [&](const LpMetadata& metadata, const std::string& name, bool writable) {
+		CreateLogicalPartitionParams params;
+		params.block_device = super;
+		params.partition_name = name;
+		params.metadata = &metadata;
+		params.force_writable = writable;
+		params.timeout_ms = std::chrono::seconds(5);
+		std::string path;
+		if (CreateLogicalPartition(params, &path))
+			return true;
+		gui_msg(Msg(msg::kError, "Cannot map logical partition {1}")(name));
+		return false;
+	};
+
+	size_t removed = 0;
+	auto remap_previous = [&]() {
+		bool ok = true;
+		for (size_t i = 0; i < removed; ++i) {
+			if (!map_partition(*previous, mapped[i].first, mapped[i].second))
+				ok = false;
+		}
+		return ok;
+	};
+	constexpr auto dm_timeout = std::chrono::seconds(5);
+	for (const auto& entry : mapped) {
+		if (!dm.DeleteDevice(entry.first, dm_timeout)) {
+			if (dm.GetState(entry.first) == DmDeviceState::INVALID)
+				++removed;
+			gui_msg(Msg(msg::kError, "Super operation stopped because it could not unmap {1}")(entry.first));
+			remap_previous();
+			return false;
+		}
+		++removed;
+	}
+
+	probe.reset();
+	unique_fd device(open(super.c_str(), (restore ? O_RDWR : O_RDONLY) | O_EXCL | O_CLOEXEC));
+	struct stat locked;
+	uint64_t locked_size = 0;
+	if (device < 0 || fstat(device, &locked) < 0 || !S_ISBLK(locked.st_mode) ||
+	    locked.st_rdev != physical.st_rdev || ioctl(device, BLKGETSIZE64, &locked_size) < 0 ||
+	    locked_size != size) {
+		gui_err("Super operation stopped because the physical device could not be locked");
+		device.reset();
+		remap_previous();
+		return false;
+	}
+	auto locked_metadata = ReadMetadata(OpenSuperImage(device.get()), super, slot);
+	if (static_cast<bool>(locked_metadata) != static_cast<bool>(previous) ||
+	    (previous && !SameSuperMetadata(*locked_metadata, *previous))) {
+		gui_err("Super metadata changed before the physical device was locked");
+		device.reset();
+		remap_previous();
+		return false;
+	}
+	if (!restore) {
+		image.reset(open(image_path.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600));
+		if (image < 0) {
+			gui_err("Cannot create Super backup file");
+			device.reset();
+			remap_previous();
+			return false;
+		}
+	}
+
+	const int source = restore ? image.get() : device.get();
+	const int destination = restore ? device.get() : image.get();
+	std::vector<char> buffer(1024 * 1024);
+	uint64_t copied = 0;
+	bool ok = lseek64(source, 0, SEEK_SET) == 0;
+	bool write_started = false;
+	if (settings->progress) {
+		settings->progress->SetLabel(settings->Part->Backup_Display_Name);
+		settings->progress->SetPartitionSize(size);
+	}
+	while (ok && copied < size) {
+		const size_t count = std::min<uint64_t>(size - copied, buffer.size());
+		if (Check_Backup_Cancel() || !android::base::ReadFully(source, buffer.data(), count)) {
+			ok = false;
+			break;
+		}
+		write_started = true;
+		ok = android::base::WriteFully(destination, buffer.data(), count);
+		if (!ok)
+			break;
+		copied += count;
+		if (settings->progress)
+			settings->progress->UpdateSize(copied);
+	}
+	ok = ok && fsync(destination) == 0;
+
+	std::unique_ptr<LpMetadata> restored;
+	if (restore && ok) {
+		restored = ReadMetadata(OpenSuperImage(device.get()), super, slot);
+		ok = restored && IsSingleDeviceSuper(*restored, physical_name, size) &&
+		     SameSuperMetadata(*restored, *incoming);
+	}
+	device.reset();
+	image.reset();
+
+	if (!restore) {
+		if (!ok) {
+			unlink(image_path.c_str());
+			gui_err("Super backup did not complete");
+		}
+		if (ok && settings->progress)
+			settings->progress->UpdateDisplayDetails(true);
+		return remap_previous() && ok;
+	}
+	if (!write_started) {
+		gui_err("Super restore could not read the backup before writing");
+		remap_previous();
+		return false;
+	}
+	if (!ok) {
+		gui_err("Super restore did not complete or verify. Logical partitions remain unmapped");
+		return false;
+	}
+
+	std::vector<std::string> remapped;
+	for (const auto& partition : restored->partitions) {
+		if (!partition.num_extents || (partition.attributes & LP_PARTITION_ATTR_DISABLED))
+			continue;
+		const auto name = GetPartitionName(partition);
+		if (!map_partition(*restored, name, true)) {
+			for (const auto& created : remapped) {
+				if (!DestroyLogicalPartition(created))
+					gui_msg(Msg(msg::kError, "Cannot remove partially restored mapping {1}")(created));
+			}
+			gui_err("Super was written but its logical partitions could not all be remapped");
+			return false;
+		}
+		remapped.push_back(name);
+	}
+	if (settings->progress)
+		settings->progress->UpdateDisplayDetails(true);
+	return true;
+}
+#endif
 
 void TWPartitionManager::Setup_Super_Partition() {
 	TWPartition* superPartition = new TWPartition();

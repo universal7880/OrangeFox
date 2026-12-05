@@ -2220,6 +2220,10 @@ bool TWPartition::Backup(PartitionSettings *part_settings, pid_t *tar_fork_pid) 
 }
 
 bool TWPartition::Restore(PartitionSettings *part_settings) {
+#ifdef TW_FLASH_RETROFIT_LOGICAL_IMAGES
+	if (Mount_Point == "/super")
+		return PartitionManager.Copy_Retrofit_Super(part_settings);
+#endif
   	if (DataManager::GetIntValue(FOX_RUN_SURVIVAL_BACKUP) != 1) {
 	    TWFunc::GUI_Operation_Text(TW_RESTORE_TEXT, Display_Name, gui_parse_text("{@restoring_hdr}"));
 	    LOGINFO("Restore filename is: %s/%s\n", part_settings->Backup_Folder.c_str(), Backup_FileName.c_str());
@@ -2980,6 +2984,10 @@ bool TWPartition::Backup_Image(PartitionSettings *part_settings) {
 	    gui_msg(Msg("backing_up=Backing up {1}...")(Backup_Display_Name));
 	}
 	Backup_FileName = Backup_Name + "." + Current_File_System + ".win";
+#ifdef TW_FLASH_RETROFIT_LOGICAL_IMAGES
+	if (Mount_Point == "/super")
+		return PartitionManager.Copy_Retrofit_Super(part_settings);
+#endif
 
 	if (part_settings->adbbackup) {
 		Full_FileName = TW_ADB_BACKUP;
