@@ -478,8 +478,9 @@ TARGET_LIBRARY_RELINK_FILES := $(notdir $(RECOVERY_LIBRARY_SOURCE_FILES))
 TARGET_BASE_LIBRARY_RELINK_MODULES := $(basename $(TARGET_LIBRARY_RELINK_FILES))
 TARGET_RELINK_LIBRARY_MODULES :=  $(filter-out libdexfile, $(TARGET_BASE_LIBRARY_RELINK_MODULES))
 LOCAL_REQUIRED_MODULES += $(TARGET_RELINK_LIBRARY_MODULES)
-# Refresh the ramdisk copy when the recovery UI library changes.
-LOCAL_ADDITIONAL_DEPENDENCIES += $(TARGET_OUT_SHARED_LIBRARIES)/libminuitwrp.so
+# Recopy these libraries when their installed binaries change.
+LOCAL_ADDITIONAL_DEPENDENCIES += $(TARGET_OUT_SHARED_LIBRARIES)/libminuitwrp.so \
+    $(TARGET_OUT_SHARED_LIBRARIES)/libtar.so
 ifeq ($(OF_ENABLE_WLAN),1)
 LOCAL_ADDITIONAL_DEPENDENCIES += $(recovery_wlan_libraries)
 endif
