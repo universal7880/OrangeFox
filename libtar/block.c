@@ -353,28 +353,31 @@ th_read(TAR *t)
 
 #ifdef USE_FSCRYPT
 			start = strstr(buf, FSCRYPT_TAG);
-			if (start && start+FSCRYPT_TAG_LEN < buf+len) {
-				t->th_buf.fep = (fscrypt_policy*)malloc(sizeof(fscrypt_policy));
-				if (!t->th_buf.fep) {
-					LOG("malloc failed for fscrypt policy\n");
+			if (start)
+			{
+				const char *encoding = start + FSCRYPT_TAG_LEN;
+				const char *end = buf + sz;
+				fscrypt_policy policy = {0};
+				if (encoding >= end || end - encoding < 2 || *encoding != '0')
+				{
+					errno = EINVAL;
 					return -1;
 				}
-				start += FSCRYPT_TAG_LEN;
-				if (*start == '0') {
-					start++;
-					memcpy(get_policy(t->th_buf.fep), start, fscrypt_policy_size(t->th_buf.fep));
-#ifdef DEBUG
-					uint8_t version;
-					char content[50];
-					memcpy(&version, start, sizeof(version));
-					get_policy_content(t->th_buf.fep, content);
-					LOG("version: %u\n", version);
-					LOG("    th_read(): FSCrypt policy detected: %s\n", content);
-#endif
+
+				const char *payload = encoding + 1;
+				policy.version = (uint8_t)*payload;
+				const int policy_size = fscrypt_policy_size(&policy);
+				if (policy_size <= 0 || end - payload <= policy_size || payload[policy_size] != '\n')
+				{
+					errno = EINVAL;
+					return -1;
 				}
-				else {
-					LOG("     invalid fscrypt header found\n");
-				}
+				memcpy(&policy, payload, policy_size);
+				free(t->th_buf.fep);
+				t->th_buf.fep = malloc(sizeof(policy));
+				if (!t->th_buf.fep)
+					return -1;
+				*t->th_buf.fep = policy;
 			}
 #endif // USE_FSCRYPT
 		}
