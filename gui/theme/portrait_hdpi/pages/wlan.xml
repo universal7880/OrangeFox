@@ -1377,27 +1377,27 @@
 			<template name="keyboardtemplate"/>
 
 			<button>
-				<placement x="%bg_storage_x%" y="%bg_storage_y%"/>
+				<placement x="%bg_storage_x%" y="%wlan_password_dialog_y%"/>
 				<image resource="dialog_bg"/>
 			</button>
 
 			<text style="text_dlg_title">
-				<placement x="%bg_storage_hdr_x%" y="%bg_storage_hdr_y%"/>
+				<placement x="%bg_storage_hdr_x%" y="%wlan_password_title_y%"/>
 				<text>%wlanselectedid%</text>
 			</text>
 
 			<text style="text_body1">
-				<placement x="%bg_storage_hdr_x%" y="%db_text1_y%"/>
+				<placement x="%bg_storage_hdr_x%" y="%wlan_password_encryption_y%"/>
 				<text>{@wlan_encryption} %wlanencryption%</text>
 			</text>
 
 			<text style="text_body1">
-				<placement x="%bg_storage_hdr_x%" y="%db_text2_y%"/>
+				<placement x="%bg_storage_hdr_x%" y="%wlan_password_label_y%"/>
 				<text>{@decrypt_data_enter_pass}</text>
 			</text>
 
 			<input>
-				<placement x="%bg_storage_hdr_x%" y="%db_text3_y%" w="700" h="%input_height%"/>
+				<placement x="%bg_storage_hdr_x%" y="%wlan_password_input_y%" w="700" h="%input_height%"/>
 				<data name="wlan_password" mask="*" maskvariable="pass_enter_mask"/>
 				<restrict minlen="8" maxlen="254"/>
 				<action function="overlay"/>
@@ -1413,7 +1413,7 @@
 			</input>
 
 			<button style="btn_dlg">
-				<placement x="%db_left_x%" y="%db_y%"/>
+				<placement x="%db_left_x%" y="%wlan_password_buttons_y%"/>
 				<text>{@cancel_btn}</text>
 				<actions>
 					<action function="set">wlan_password=</action>
@@ -1423,7 +1423,7 @@
 			</button>
 
 			<button style="btn_dlg_hl">
-				<placement x="%db_right_x%" y="%db_y%"/>
+				<placement x="%db_right_x%" y="%wlan_password_buttons_y%"/>
 				<text>{@ok_btn}</text>
 				<actions>
 					<action function="overlay"/>

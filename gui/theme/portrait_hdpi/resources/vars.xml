@@ -577,6 +577,13 @@
 		<variable name="console_flash_y" value="%screen_h%-228"/>
 
 		<!-- Dialogs -->
+		<!-- Leave room for the optional number row above the Wi-Fi keyboard. -->
+		<variable name="wlan_password_dialog_y" value="%keyboard_num_y%-780"/>
+		<variable name="wlan_password_title_y" value="%wlan_password_dialog_y%+114"/>
+		<variable name="wlan_password_encryption_y" value="%wlan_password_dialog_y%+240"/>
+		<variable name="wlan_password_label_y" value="%wlan_password_dialog_y%+300"/>
+		<variable name="wlan_password_input_y" value="%wlan_password_dialog_y%+360"/>
+		<variable name="wlan_password_buttons_y" value="%wlan_password_dialog_y%+537"/>
 		<variable name="dialog_w" value="840"/>
 		<variable name="db_left_x" value="380"/>
 		<variable name="db_right_x" value="644"/>
