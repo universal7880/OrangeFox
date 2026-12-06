@@ -13,6 +13,7 @@
 #include <internal.h>
 
 #include <inttypes.h>
+#include <stdbool.h>
 #include <stdio.h>
 #include <string.h>
 #include <sys/param.h>
@@ -22,6 +23,7 @@
 #include <utime.h>
 
 #include <sys/capability.h>
+#include <sys/ioctl.h>
 #include <sys/xattr.h>
 #include <linux/xattr.h>
 
@@ -476,6 +478,66 @@ tar_extract_blockdev(TAR *t, const char *realname)
 	return 0;
 }
 
+#ifdef USE_FSCRYPT
+static int
+tar_restore_fscrypt_policy(const char *path, const fscrypt_policy *archived)
+{
+	fscrypt_policy policy = *archived;
+	uint8_t *descriptor = get_policy_descriptor(&policy);
+	const size_t size = get_policy_size(&policy, false);
+	uint8_t key[FSCRYPT_KEY_IDENTIFIER_SIZE] = {0};
+
+	if (!descriptor || size < 4 || size > sizeof(key))
+	{
+		errno = EINVAL;
+		return -1;
+	}
+	const size_t ref_length = strnlen((const char *)descriptor, size);
+	const bool system_de = ref_length == 3 && descriptor[1] == 'D' && descriptor[2] == 'K';
+	const bool user_key = ref_length < size && ref_length >= 4 && ref_length <= 7 && descriptor[2] == 'E' &&
+	    (descriptor[1] == 'C' || descriptor[1] == 'D') &&
+	    strspn((const char *)descriptor + 3, "0123456789") == ref_length - 3;
+	if (descriptor[0] != '0' + policy.version || ref_length == size ||
+	    (!system_de && !user_key) || !lookup_ref_tar(&policy, key))
+	{
+		LOG("Unable to resolve the archived fscrypt policy for '%s'\n", path);
+		errno = EINVAL;
+		return -1;
+	}
+	memcpy(descriptor, key, size);
+
+	int fd = open(path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+	if (fd < 0)
+		return -1;
+
+	if (policy.version == FSCRYPT_POLICY_V2)
+	{
+		struct fscrypt_get_key_status_arg key_status = {0};
+		key_status.key_spec.type = FSCRYPT_KEY_SPEC_TYPE_IDENTIFIER;
+		memcpy(key_status.key_spec.u.identifier, key, sizeof(key));
+		if (ioctl(fd, FS_IOC_GET_ENCRYPTION_KEY_STATUS, &key_status) != 0 ||
+		    key_status.status != FSCRYPT_KEY_STATUS_PRESENT)
+		{
+			LOG("The restored fscrypt policy key is unavailable for '%s'\n", path);
+			close(fd);
+			errno = ENOKEY;
+			return -1;
+		}
+	}
+
+	// The kernel sets a policy on a new directory or verifies an existing one.
+	int result = ioctl(fd, FS_IOC_SET_ENCRYPTION_POLICY, get_policy(&policy));
+	const int saved_errno = errno;
+	close(fd);
+	if (result != 0)
+	{
+		LOG("Unable to restore the fscrypt policy for '%s': %s\n", path, strerror(saved_errno));
+		errno = saved_errno;
+	}
+	return result;
+}
+#endif
+
 /* directory */
 int
 tar_extract_dir(TAR *t, const char *realname)
@@ -499,33 +561,21 @@ tar_extract_dir(TAR *t, const char *realname)
 	LOG("  ==> extracting: %s (mode %04o, directory)\n", filename,
 	       mode);
 
+	bool existing = false;
 	if (mkdir(filename, mode) == -1)
 	{
-		if (errno == EEXIST)
-		{
-			if (chmod(filename, mode) == -1)
-			{
-#ifdef DEBUG
-				perror("chmod()");
-#endif
-				return -1;
-			}
-			else
-			{
-#if 1 //def DEBUG
-				puts("  *** using existing directory");
-#endif
-				return 1;
-			}
-		}
-		else
-		{
-#ifdef DEBUG
-			perror("mkdir()");
-#endif
+		if (errno != EEXIST)
 			return -1;
-		}
+		existing = true;
 	}
+
+#ifdef USE_FSCRYPT
+	if (t->th_buf.fep != NULL && tar_restore_fscrypt_policy(filename, t->th_buf.fep) != 0)
+		return -1;
+#endif
+
+	if (existing)
+		return chmod(filename, mode);
 
 	if (t->options & TAR_STORE_ANDROID_USER_XATTR)
 	{
@@ -553,43 +603,6 @@ tar_extract_dir(TAR *t, const char *realname)
 				return -1;
 		}
 	}
-
-#ifdef USE_FSCRYPT
-	if(t->th_buf.fep != NULL)
-	{
-		uint8_t hex_size, size, *descriptor;
-		hex_size = get_policy_size(t->th_buf.fep, true);
-		size = get_policy_size(t->th_buf.fep, false);
-		descriptor = get_policy_descriptor(t->th_buf.fep);
-		char policy_hex[hex_size];
-#ifdef DEBUG
-		bytes_to_hex(descriptor, size, policy_hex);
-		LOG("tar_extract_dir(): restoring fscrypt policy %s to dir %s\n", (char *)policy_hex, realname);
-#endif
-		bool policy_lookup_error = false;
-		uint8_t binary_policy[size];
-		memset(&binary_policy, 0, size);
-
-		if (!lookup_ref_tar(t->th_buf.fep, &binary_policy[0])) {
-			LOG("error looking up fscrypt policy for '%s' - %s\n", realname, descriptor);
-			policy_lookup_error = true;
-		}
-		memcpy(descriptor, binary_policy, size);
-		bytes_to_hex(descriptor, size, policy_hex);
-		if (!policy_lookup_error)
-		{
-			LOG("attempting to restore policy: %s\n", policy_hex);
-			if (!fscrypt_policy_set_struct(realname, t->th_buf.fep))
-			{
-				LOG("tar_extract_file(): failed to restore fscrypt policy to dir '%s' '%s'!!!\n", realname, policy_hex);
-				//return -1; // This may not be an error in some cases, so log and ignore
-			}
-		} else
-			LOG("No policy was found. Continuing restore.");
-	}
-	else
-		LOG("NULL FSCRYPT\n");
-#endif
 
 	return 0;
 }
