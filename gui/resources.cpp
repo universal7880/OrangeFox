@@ -47,6 +47,20 @@ extern "C" {
 
 #define TMP_RESOURCE_NAME   "/tmp/extract.bin"
 
+// Pack GUI colors using the same channel order as minuitwrp resources.
+static uint32_t packResourceColor(COLOR color, uint8_t alpha)
+{
+    const bool swap = res_swap_red_blue();
+    const uint32_t r = swap ? color.blue : color.red;
+    const uint32_t b = swap ? color.red : color.blue;
+
+    return (uint32_t(alpha) << 24) |
+           (b << 16) |
+           (uint32_t(color.green) << 8) |
+           r;
+}
+
+
 Resource::Resource(xml_node<>* node, ZipArchiveHandle pZip __unused)
 {
 	if (node && node->first_attribute("name"))
@@ -257,13 +271,13 @@ ImageResource::ImageResource(xml_node<>* node, ZipArchiveHandle pZip)
 		int size = surface->width * surface->height;
 		uint32_t *data = (uint32_t *)surface->data;
 
-		const uint32_t tint_rgb = (color.blue << 16) | (color.green << 8) | color.red;
+		const uint32_t tint_rgb = packResourceColor(color, 0);
 
 		for (int i = 0; i < size; i++) {
 			uint8_t alpha = (*(data + i) >> 24) & 0xFF;
 
 			if (alpha > 0) {
-				*(data + i) = (alpha << 24) | tint_rgb;
+				*(data + i) = (uint32_t(alpha) << 24) | tint_rgb;
 			}
 		}
 	}
@@ -281,7 +295,7 @@ uint32_t* createShape(int w, int h, int radius, int stroke, COLOR color, Rounded
     if (!data) return nullptr; // Handle allocation failure
     memset(data, 0, malloc_size);
 
-    const uint32_t px = (color.alpha << 24) | (color.blue << 16) | (color.green << 8) | color.red;
+    const uint32_t px = packResourceColor(color, color.alpha);
 
     // --- Simplification for non-rounded, filled rectangle ---
     if (radius == 0 && stroke == 0 && corners_to_round == RoundedCornerFlags::NONE) {
@@ -312,7 +326,7 @@ uint32_t* createShape(int w, int h, int radius, int stroke, COLOR color, Rounded
                 }
             }
         } else { // Stroked rectangle
-             const uint32_t px_aa = ((color.alpha / 2) << 24) | (color.blue << 16) | (color.green << 8) | color.red; // Simple AA for stroke
+             const uint32_t px_aa = packResourceColor(color, color.alpha / 2); // Simple AA for stroke
              // Top & Bottom lines
             for (int x = 0; x < w; ++x) {
                 for(int s=0; s<stroke; ++s){
@@ -355,7 +369,7 @@ uint32_t* createShape(int w, int h, int radius, int stroke, COLOR color, Rounded
     const float radius_check = radius_sq_outer + radius2 * 0.6f;
     const float radius_check_aa = radius_sq_outer + radius2 * 1.4f;
 
-    const uint32_t px_aa = ((color.alpha / 2) << 24) | (color.blue << 16) | (color.green << 8) | color.red;
+    const uint32_t px_aa = packResourceColor(color, color.alpha / 2);
 
     // Calculate inner radius checks only if stroking
     float radius_check_hollow = 0;
