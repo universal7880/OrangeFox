@@ -99,6 +99,11 @@ int gr_save_screenshot(const char *dest)
     // To remove the alpha channel for PNG_COLOR_TYPE_RGB format,
     png_set_filler(png_ptr, 0, PNG_FILLER_AFTER);
 
+#if defined(RECOVERY_ABGR)
+    // Convert ABGR recovery colors to RGB for PNG output.
+    png_set_bgr(png_ptr);
+#endif
+
     ptr = img_data;
     stride_bytes = surface.stride*4;
     for(y = 0; y < surface.height; ++y)
