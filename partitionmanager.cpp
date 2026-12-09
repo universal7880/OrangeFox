@@ -526,6 +526,10 @@ parse:
 
 		if (parse_userdata) {
 			if (TWFunc::HasDelimitedWord(fstab_line, "/metadata") && !strstr(fstab_line, "/data")) {
+#ifdef OF_USE_RECOVERY_METADATA_FSTAB
+				if (meta)
+					continue;
+#endif
 				if (meta) {
 					Partitions.erase(std::find(Partitions.begin(), Partitions.end(), meta));
 					delete meta;

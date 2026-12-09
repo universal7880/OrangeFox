@@ -702,6 +702,11 @@ ifeq ($(OF_ALLOW_EARLY_SETTINGS_LOAD),1)
     LOCAL_CFLAGS += -DOF_ALLOW_EARLY_SETTINGS_LOAD='"1"'
 endif
 
+# Keep the recovery metadata configuration when parsing the ROM fstab.
+ifeq ($(OF_USE_RECOVERY_METADATA_FSTAB),1)
+    LOCAL_CFLAGS += -DOF_USE_RECOVERY_METADATA_FSTAB
+endif
+
 # whether to wipe /metadata after formatting data
 ifeq ($(OF_WIPE_METADATA_AFTER_DATAFORMAT),1)
     LOCAL_CFLAGS += -DOF_WIPE_METADATA_AFTER_DATAFORMAT
